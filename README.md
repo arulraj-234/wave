@@ -1,6 +1,6 @@
 # Wave — Music Streaming Platform
 
-A full-stack music streaming platform built with a **Python/Flask** REST API backend and a **React (Vite)** frontend, powered by **JioSaavn** for content discovery and streaming.
+A full-stack music streaming platform built with a **Python/FastAPI** REST API backend and a **React (Vite)** frontend, powered by **JioSaavn** for content discovery and streaming.
 
 **Live:** [wavemusic-six.vercel.app](https://wavemusic-six.vercel.app) (Frontend) | [wave-1-plq6.onrender.com](https://wave-1-plq6.onrender.com) (API)
 
@@ -47,11 +47,11 @@ A full-stack music streaming platform built with a **Python/Flask** REST API bac
                       │ HTTPS / REST
       ┌───────────────┼───────────────┐
       ▼                               ▼
-┌───────────────┐              ┌────────────────┐
-│ Flask Backend │              │ JioSaavn API   │
-│ REST API      │              │ Node.js Proxy  │
-│ Port 5000     │              │ Port 3001      │
-└───────┬───────┘              └────────┬───────┘
+┌─────────────────┐            ┌────────────────┐
+│ FastAPI Backend │            │ JioSaavn API   │
+│ REST API        │            │ Node.js Proxy  │
+│ Port 5000       │            │ Port 3001      │
+└───────┬─────────┘            └────────┬───────┘
         │                               │
         ▼                               ▼
 ┌───────────────┐              ┌────────────────┐
@@ -73,11 +73,11 @@ The desktop and mobile web clients share the **exact same React codebase** — r
 | **Animations** | Motion (Framer Motion) + GSAP | — |
 | **Icons** | Lucide React | — |
 | **HTTP Client** | Axios | — |
-| **Backend** | Flask + Gunicorn | Flask 3.0 |
+| **Backend** | FastAPI + Uvicorn | FastAPI (ASGI) |
 | **Database** | MySQL (local) / TiDB Serverless (prod) | MySQL 8 / TiDB |
 | **Cloud Storage** | Supabase Storage (S3 API) | — |
 | **Auth** | PyJWT (HS256) | — |
-| **Rate Limiting** | Flask-Limiter | — |
+| **Rate Limiting** | SlowAPI | — |
 | **Content API** | Self-hosted JioSaavn API (Node.js) | — |
 
 ---
@@ -86,15 +86,14 @@ The desktop and mobile web clients share the **exact same React codebase** — r
 
 ```
 wave/
-├── backend/                        # Flask REST API
-│   ├── app.py                      # Entry point, CORS, blueprint registration
+├── backend/                        # FastAPI REST API
+│   ├── app.py                      # FastAPI entry point, CORS, router registration
 │   ├── config.py                   # Env-based configuration (DB, JWT, Saavn URL)
 │   ├── db.py                       # MySQL connection pool + query helpers
 │   ├── db_init.py                  # Database initialization from schema.sql
-│   ├── middleware.py               # JWT auth decorators (@token_required, @admin_required)
+│   ├── middleware.py               # JWT auth dependencies (Depends)
 │   ├── migrate.py                  # Migration runner (local + TiDB production)
 │   ├── storage.py                  # Supabase S3 storage integration
-│   ├── wsgi.py                     # WSGI entry point for Gunicorn
 │   ├── schema.sql                  # Universal schema (MySQL + TiDB compatible)
 │   ├── requirements.txt            # Python dependencies
 │   ├── .env.example                # Template for environment setup
@@ -230,7 +229,7 @@ cd ..
 
 The `start.ps1` script launches all services:
 1. Database initialization → `python db_init.py`
-2. Flask backend → `http://localhost:5000`
+2. FastAPI backend → `http://localhost:5000`
 3. JioSaavn API → `http://localhost:3001`
 4. Vite dev server → `http://localhost:5173`
 
@@ -246,7 +245,7 @@ DB_PORT=3306
 DB_SSL_MODE=false
 SECRET_KEY=                         # Auto-generates in dev if empty
 SAAVN_API_URL=http://localhost:3001/api
-FLASK_ENV=development
+APP_ENV=development
 
 # Production TiDB (for migrations)
 PROD_DB_HOST=gateway.tidbcloud.com
@@ -515,15 +514,15 @@ The `/api/jiosaavn/home` endpoint caches JioSaavn home data for **5 minutes** (`
 1. **Register** → Hash password with `scrypt` → Store in `users` table
 2. **Login** → Verify password → Generate JWT (HS256, 30-day expiry) → Return token
 3. **Session** — Token stored in `localStorage` + sent as `Bearer` header on every request
-4. **Validation** — `@token_required` decorator decodes JWT → Sets `request.current_user`
+4. **Validation** — Auth dependency decodes JWT → Injects the authenticated user into the route handler
 5. **Concurrent Sessions** — `active_session` column tracks current session ID; `/me` endpoint checks if session matches
 
-### Role Decorators
+### Auth Dependencies
 
 ```python
-@token_required      # Any authenticated user
-@admin_required      # Admin role only
-@artist_required     # Artist or admin role
+Depends(get_current_user)   # Any authenticated user
+Depends(require_admin)      # Admin role only
+Depends(require_artist)     # Artist or admin role
 ```
 
 ---
@@ -539,8 +538,8 @@ The `/api/jiosaavn/home` endpoint caches JioSaavn home data for **5 minutes** (`
 
 ### Backend → Render
 
-- **Start command:** `gunicorn --chdir backend app:app --bind 0.0.0.0:$PORT --timeout 120 --workers 2` (via `Procfile`)
-- **Env vars:** All `DB_*`, `SECRET_KEY`, `SAAVN_API_URL`, `FLASK_ENV=production`
+- **Start command:** `uvicorn app:app --app-dir backend --host 0.0.0.0 --port $PORT --workers 2` (via `Procfile`)
+- **Env vars:** All `DB_*`, `SECRET_KEY`, `SAAVN_API_URL`, `APP_ENV=production`
 - **⚠️ Ephemeral filesystem:** Uploaded files in `uploads/` are lost on each deploy — Supabase Storage handles production media
 
 ### Database → TiDB Serverless
@@ -625,4 +624,4 @@ python -m pytest tests/ -v
 
 ---
 
-*Built with Flask, React, TailwindCSS, and too much coffee ☕*
+*Built with FastAPI, React, TailwindCSS, and too much coffee ☕*
