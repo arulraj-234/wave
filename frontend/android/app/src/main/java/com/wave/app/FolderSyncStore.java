@@ -41,7 +41,7 @@ public class FolderSyncStore {
     private static final String KEY_DELTA_MAP = "delta_map_json";
     private static final String KEY_SYNC_LOGS = "sync_logs_json";
     private static final String KEY_PREFS_VERSION = "sync_prefs_version";
-    private static final int CURRENT_PREFS_VERSION = 2;
+    private static final int CURRENT_PREFS_VERSION = 3;
     private static final int MAX_LOG_ENTRIES = 400;
 
     private final SharedPreferences prefs;
@@ -58,7 +58,7 @@ public class FolderSyncStore {
                 .putBoolean(KEY_WIFI_ONLY, false)
                 .putBoolean(KEY_GENTLE_MODE, false)
                 .putInt(KEY_INTERVAL_MINUTES, 60)
-                .putInt(KEY_MAX_SIZE_MB, 500)
+                .putInt(KEY_MAX_SIZE_MB, 2048)
                 .putInt(KEY_BATCH_MAX_FILES, 1000)
                 .putInt(KEY_BATCH_MAX_MB, 2048)
                 .putInt(KEY_THROTTLE_DELAY_MS, 100)
@@ -235,7 +235,7 @@ public class FolderSyncStore {
     }
 
     public synchronized int getMaxSizeMb() {
-        return Math.max(1, prefs.getInt(KEY_MAX_SIZE_MB, 500));
+        return Math.max(1, prefs.getInt(KEY_MAX_SIZE_MB, 2048));
     }
 
     public synchronized boolean isGentleMode() {

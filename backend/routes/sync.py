@@ -14,7 +14,7 @@ from middleware import token_required
 
 sync_bp = Blueprint('sync', __name__)
 
-MAX_SYNC_FILE_BYTES = 500 * 1024 * 1024  # 500 MB max per file
+MAX_SYNC_FILE_BYTES = 2048 * 1024 * 1024  # 2 GB max per file
 _sync_tables_ready = False
 
 
@@ -104,7 +104,7 @@ def _stream_upload_to_temp(fobj, local_dir):
                     break
                 total_bytes += len(chunk)
                 if total_bytes > MAX_SYNC_FILE_BYTES:
-                    raise ValueError("File exceeds 500 MB limit")
+                    raise ValueError("File exceeds 2 GB limit")
                 hasher.update(chunk)
                 tmp.write(chunk)
     except Exception:

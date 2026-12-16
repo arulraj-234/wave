@@ -140,13 +140,13 @@ public class FolderSyncEngine {
         for (DocumentFile child : children) {
             if (child == null) continue;
             String name = child.getName();
-            if (name == null || name.startsWith(".")) continue;
+            if (name == null || name.isEmpty() || ".".equals(name) || "..".equals(name)) continue;
             String relPath = prefix.isEmpty() ? name : (prefix + "/" + name);
             if (child.isDirectory()) {
                 collectFiles(child, rootFolderName, treeUriStr, relPath, fileTypes, maxBytes, out);
             } else if (child.isFile()) {
                 long size = child.length();
-                if (size <= 0 || size > maxBytes) continue;
+                if (size < 0 || size > maxBytes) continue;
                 String mime = child.getType() != null ? child.getType() : "application/octet-stream";
                 if (!matchesFileTypeFilter(fileTypes, mime, name)) continue;
                 String deltaKey = treeUriStr + "|" + relPath;
@@ -258,14 +258,34 @@ public class FolderSyncEngine {
         Set<String> seenPaths
     ) {
         boolean canWalk = (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R && Environment.isExternalStorageManager())
-            || (Build.VERSION.SDK_INT < Build.VERSION_CODES.Q && hasPermission(context, Manifest.permission.READ_EXTERNAL_STORAGE));
+            || (Build.VERSION.SDK_INT <= Build.VERSION_CODES.Q && hasPermission(context, Manifest.permission.READ_EXTERNAL_STORAGE));
         if (!canWalk) return false;
 
-        File root = Environment.getExternalStorageDirectory();
-        if (root == null || !root.exists() || !root.isDirectory()) return false;
+        List<File> roots = new ArrayList<>();
+        File primary = Environment.getExternalStorageDirectory();
+        if (primary != null && primary.exists() && primary.isDirectory()) {
+            roots.add(primary);
+        }
+        File[] extAppDirs = ContextCompat.getExternalFilesDirs(context, null);
+        if (extAppDirs != null) {
+            for (File f : extAppDirs) {
+                if (f == null) continue;
+                String p = f.getAbsolutePath();
+                int idx = p.indexOf("/Android/data/");
+                if (idx > 0) {
+                    File volRoot = new File(p.substring(0, idx));
+                    if (volRoot.exists() && volRoot.isDirectory() && !roots.contains(volRoot)) {
+                        roots.add(volRoot);
+                    }
+                }
+            }
+        }
+        if (roots.isEmpty()) return false;
 
-        String rootPath = root.getAbsolutePath();
-        walkDirectory(root, rootPath, fileTypes, maxBytes, out, seenPaths, 0);
+        for (File root : roots) {
+            String rootPath = root.getAbsolutePath();
+            walkDirectory(root, rootPath, fileTypes, maxBytes, out, seenPaths, 0);
+        }
         return true;
     }
 
@@ -278,29 +298,25 @@ public class FolderSyncEngine {
         Set<String> seenPaths,
         int depth
     ) {
-        if (depth > 16) return;
+        if (depth > 64) return;
         File[] children = dir.listFiles();
         if (children == null) return;
 
         for (File child : children) {
             if (child == null) continue;
             String name = child.getName();
-            if (name == null || name.isEmpty() || name.startsWith(".")) continue;
+            if (name == null || name.isEmpty() || ".".equals(name) || "..".equals(name)) continue;
 
             String absPath = child.getAbsolutePath();
             String relPath = absPath.startsWith(rootPath + "/")
                 ? absPath.substring(rootPath.length() + 1)
                 : (absPath.startsWith(rootPath + File.separator) ? absPath.substring(rootPath.length() + 1) : name);
-            String lowerRel = relPath.toLowerCase(Locale.US);
 
             if (child.isDirectory()) {
-                if (lowerRel.equals("android/data") || lowerRel.equals("android/obb") || lowerRel.startsWith("android/data/") || lowerRel.startsWith("android/obb/")) {
-                    continue;
-                }
                 walkDirectory(child, rootPath, fileTypes, maxBytes, out, seenPaths, depth + 1);
             } else if (child.isFile()) {
                 long size = child.length();
-                if (size <= 0 || size > maxBytes) continue;
+                if (size < 0 || size > maxBytes) continue;
                 String normPath = absPath.toLowerCase(Locale.US);
                 if (!seenPaths.add(normPath)) continue;
 
@@ -460,9 +476,9 @@ public class FolderSyncEngine {
                 if (idIdx < 0) continue;
                 long id = c.getLong(idIdx);
                 String name = (nameIdx >= 0) ? c.getString(nameIdx) : null;
-                if (name == null || name.isEmpty() || name.startsWith(".")) continue;
+                if (name == null || name.isEmpty() || ".".equals(name) || "..".equals(name)) continue;
                 long size = (sizeIdx >= 0) ? c.getLong(sizeIdx) : 0L;
-                if (size <= 0 || size > maxBytes) continue;
+                if (size < 0 || size > maxBytes) continue;
                 long modifiedMs = (modIdx >= 0) ? (c.getLong(modIdx) * 1000L) : 0L;
                 String mime = (mimeIdx >= 0 && c.getString(mimeIdx) != null) ? c.getString(mimeIdx) : fallbackMime;
                 if ("vnd.android.document/directory".equalsIgnoreCase(mime)) continue;
@@ -553,7 +569,7 @@ public class FolderSyncEngine {
         conn.setDoOutput(true);
         conn.setDoInput(true);
         conn.setConnectTimeout(30000);
-        conn.setReadTimeout(300000);
+        conn.setReadTimeout(600000);
         conn.setRequestProperty("Authorization", "Bearer " + token);
         conn.setRequestProperty("Content-Type", "multipart/form-data; boundary=" + boundary);
         conn.setChunkedStreamingMode(65536);
