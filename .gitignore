@@ -32,6 +32,7 @@ yarn-error.log*
 
 # Binary build artifacts
 *.apk
+!frontend/public/wave.apk
 *.zip
 *.jks
 

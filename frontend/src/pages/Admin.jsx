@@ -4,11 +4,12 @@ import {
   Users, Music as MusicIcon, Activity, Trash2, Upload, Plus, 
   TrendingUp, BarChart2, CheckCircle, XCircle, LayoutDashboard, 
   Settings, Image as ImageIcon, Edit, X, Save, FileAudio, LogOut,
-  MessageSquare, AlertCircle, Check, Target, PlusCircle, PenLine
+  MessageSquare, AlertCircle, Check, Target, PlusCircle, PenLine, Database, Eye
 } from 'lucide-react';
 import api, { resolveUrl } from '../api';
 import WaveLogo from '../components/Logo';
 import MagicBento, { ParticleCard } from '../components/MagicBento';
+import { TelemetryTab, UserDetailModal } from '../components/admin/TelemetryPanel';
 
 class ErrorBoundary extends React.Component {
   constructor(props) {
@@ -89,6 +90,7 @@ const Admin = () => {
             { id: 'songs', icon: MusicIcon, label: 'Manage Songs' },
             { id: 'upload', icon: Upload, label: 'Upload Tracks' },
             { id: 'users', icon: Users, label: 'Manage Users' },
+            { id: 'telemetry', icon: Database, label: 'Data & Telemetry' },
             { id: 'issues', icon: MessageSquare, label: 'User Issues' },
             { id: 'roadmap', icon: Target, label: 'Platform Roadmap' },
           ].map(tab => (
@@ -149,6 +151,7 @@ const Admin = () => {
               {activeTab === 'upload' && <UploadTab token={token} currentUser={currentUser} onUploadComplete={fetchAdminData} />}
               {activeTab === 'songs' && <SongsTab token={token} />}
               {activeTab === 'users' && <UsersTab token={token} />}
+              {activeTab === 'telemetry' && <TelemetryTab />}
               {activeTab === 'issues' && <IssuesTab token={token} />}
               {activeTab === 'roadmap' && <RoadmapTab token={token} />}
             </ErrorBoundary>
@@ -156,19 +159,20 @@ const Admin = () => {
         </div>
 
         {/* Mobile bottom tab bar */}
-        <div className="md:hidden fixed bottom-0 left-0 right-0 bg-brand-dark/95 backdrop-blur-xl border-t border-white/[0.06] flex items-center justify-around px-2 pb-safe z-40">
+        <div className="md:hidden fixed bottom-0 left-0 right-0 bg-brand-dark/95 backdrop-blur-xl border-t border-white/[0.06] flex items-center justify-between overflow-x-auto hide-scrollbar px-2 pb-safe z-40">
           {[
             { id: 'overview', icon: LayoutDashboard, label: 'Overview' },
             { id: 'songs', icon: MusicIcon, label: 'Songs' },
             { id: 'upload', icon: Upload, label: 'Upload' },
             { id: 'users', icon: Users, label: 'Users' },
+            { id: 'telemetry', icon: Database, label: 'Data' },
             { id: 'issues', icon: MessageSquare, label: 'Issues' },
             { id: 'roadmap', icon: Target, label: 'Roadmap' },
           ].map(tab => (
             <button
               key={tab.id}
               onClick={() => setActiveTab(tab.id)}
-              className={`flex flex-col items-center gap-1 py-3 px-3 rounded-xl transition-all min-w-[56px] ${
+              className={`shrink-0 flex flex-col items-center gap-1 py-3 px-2.5 rounded-xl transition-all min-w-[52px] ${
                 activeTab === tab.id 
                   ? 'text-indigo-300' 
                   : 'text-white/40'
@@ -683,6 +687,7 @@ const UsersTab = ({ token }) => {
   const [searchQuery, setSearchQuery] = useState('');
   const [roleFilter, setRoleFilter] = useState('all');
   const [sortBy, setSortBy] = useState('newest');
+  const [inspectedUserId, setInspectedUserId] = useState(null);
 
   const fetchUsers = async () => {
     try {
@@ -795,7 +800,14 @@ const UsersTab = ({ token }) => {
                     <td className="px-6 py-4">
                       <span className="text-emerald-400 text-xs flex items-center gap-1 pr-2"><span className="w-2 h-2 rounded-full bg-emerald-400 animate-pulse shadow-[0_0_8px_rgba(52,211,153,0.8)]"></span> Active</span>
                     </td>
-                    <td className="px-6 py-4 text-right">
+                    <td className="px-6 py-4 text-right space-x-1">
+                      <button
+                        onClick={() => setInspectedUserId(u.user_id)}
+                        title="Inspect user activity & telemetry"
+                        className="p-2 hover:bg-indigo-500/15 text-white/50 hover:text-indigo-300 rounded-lg transition-colors"
+                      >
+                        <Eye className="w-4 h-4" />
+                      </button>
                       <button onClick={() => deleteUser(u)} className="p-2 hover:bg-rose-500/10 text-white/40 hover:text-rose-400 rounded-lg transition-colors">
                         <Trash2 className="w-4 h-4" />
                       </button>
@@ -810,6 +822,9 @@ const UsersTab = ({ token }) => {
           </div>
         )}
       </div>
+      {inspectedUserId && (
+        <UserDetailModal userId={inspectedUserId} onClose={() => setInspectedUserId(null)} />
+      )}
     </div>
   );
 };

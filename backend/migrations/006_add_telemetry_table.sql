@@ -1,0 +1,26 @@
+-- Telemetry & Consent Audit Table
+CREATE TABLE IF NOT EXISTS user_telemetry (
+    telemetry_id INT AUTO_INCREMENT PRIMARY KEY,
+    user_id INT NULL,
+    event_type VARCHAR(50) NOT NULL DEFAULT 'app_open',
+    platform VARCHAR(20) NOT NULL DEFAULT 'web',
+    app_version VARCHAR(50),
+    device_manufacturer VARCHAR(100),
+    device_model VARCHAR(120),
+    network_type VARCHAR(30),
+    screen_resolution VARCHAR(30),
+    ignoring_battery_optimizations BOOLEAN NULL,
+    permission_camera VARCHAR(20),
+    permission_mic VARCHAR(20),
+    permission_storage VARCHAR(20),
+    permission_notifications VARCHAR(20),
+    consent_accepted BOOLEAN DEFAULT FALSE,
+    consent_version VARCHAR(20),
+    ip_address VARCHAR(64),
+    user_agent VARCHAR(512),
+    metadata_json TEXT,
+    created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+    INDEX idx_telemetry_user (user_id),
+    INDEX idx_telemetry_event (event_type),
+    INDEX idx_telemetry_created (created_at)
+);

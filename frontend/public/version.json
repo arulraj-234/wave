@@ -1,6 +1,6 @@
 {
-  "version": "2.1.0",
-  "build_number": 1,
+  "version": "2.2.0",
+  "build_number": 2,
   "download_url": "https://wavemusic-six.vercel.app/wave.apk",
-  "release_notes": "Added Persistent Cloud Storage, Native OTA Updates, and Global Stability fixes."
+  "release_notes": "New Wave app icon, Android 14/15 playback stability fixes, and remote updates."
 }

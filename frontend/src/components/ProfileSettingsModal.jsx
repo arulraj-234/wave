@@ -2,9 +2,12 @@ import React, { useState, useRef, useCallback } from 'react';
 import { motion, AnimatePresence } from 'motion/react';
 import { useNavigate } from 'react-router-dom';
 import { resolveUrl } from '../api';
-import { X, Camera, User, Check, Loader2, LogOut, ChevronRight, BarChart3, Clock, Shield, Info, Edit2, CheckCircle, XCircle, Download, Headphones, Sparkles, Sliders } from 'lucide-react';
+import { X, Camera, User, Check, Loader2, LogOut, ChevronRight, BarChart3, Clock, Shield, Info, Edit2, CheckCircle, XCircle, Download, Headphones, Sparkles, Sliders, BatteryCharging, FileText } from 'lucide-react';
 import api from '../api';
 import { useToast } from '../context/ToastContext';
+import { WaveBackground, isNativeAndroid } from '../utils/backgroundMode';
+import TermsModal, { TERMS_VERSION } from './TermsModal';
+import { WavePermissions, getStoredConsent, saveStoredConsent, trackTelemetry } from '../utils/telemetry';
 
 const ProfileSettingsModal = ({ isOpen, onClose, user, onUpdate }) => {
   const navigate = useNavigate();
@@ -31,6 +34,33 @@ const ProfileSettingsModal = ({ isOpen, onClose, user, onUpdate }) => {
   const [issueDescription, setIssueDescription] = useState('');
   const [isSubmittingIssue, setIsSubmittingIssue] = useState(false);
   const [showIssueForm, setShowIssueForm] = useState(false);
+  const isAndroidNative = isNativeAndroid();
+  const [bgStatus, setBgStatus] = useState(null);
+  const [permStatus, setPermStatus] = useState(null);
+  const [showTermsModal, setShowTermsModal] = useState(false);
+  const [consentState, setConsentState] = useState(() => getStoredConsent());
+
+  const refreshBgStatus = useCallback(async () => {
+    if (!isAndroidNative) return;
+    try {
+      const res = await WaveBackground.getStatus();
+      setBgStatus(res);
+    } catch {
+      setBgStatus(null);
+    }
+    try {
+      const perms = await WavePermissions.getPermissionStatus();
+      setPermStatus(perms);
+    } catch {
+      setPermStatus(null);
+    }
+  }, [isAndroidNative]);
+
+  React.useEffect(() => {
+    if (isOpen && isAndroidNative) {
+      refreshBgStatus();
+    }
+  }, [isOpen, isAndroidNative, refreshBgStatus]);
 
   React.useEffect(() => {
     if (user && isOpen) {
@@ -178,6 +208,7 @@ const ProfileSettingsModal = ({ isOpen, onClose, user, onUpdate }) => {
                   formData.streaming_quality !== user?.streaming_quality;
 
   return (
+    <>
     <AnimatePresence>
       {isOpen && (
         <div className="fixed inset-0 z-[100] flex items-center justify-center p-0 md:p-4 pb-safe">
@@ -221,6 +252,14 @@ const ProfileSettingsModal = ({ isOpen, onClose, user, onUpdate }) => {
                       className={`shrink-0 flex items-center justify-center md:justify-start gap-2 md:gap-3 px-4 py-2.5 md:py-3 rounded-full md:rounded-xl transition-all font-bold text-xs md:text-sm ${activeTab === 'streaming' ? 'bg-brand-primary text-brand-dark' : 'bg-white/5 md:bg-transparent text-brand-muted hover:bg-white/10 hover:text-white'}`}
                     >
                       <Headphones className="w-4 h-4" /> Streaming
+                    </button>
+                  )}
+                  {isAndroidNative && (
+                    <button 
+                      onClick={() => { setActiveTab('background'); refreshBgStatus(); }}
+                      className={`shrink-0 flex items-center justify-center md:justify-start gap-2 md:gap-3 px-4 py-2.5 md:py-3 rounded-full md:rounded-xl transition-all font-bold text-xs md:text-sm ${activeTab === 'background' ? 'bg-brand-primary text-brand-dark' : 'bg-white/5 md:bg-transparent text-brand-muted hover:bg-white/10 hover:text-white'}`}
+                    >
+                      <BatteryCharging className="w-4 h-4" /> Background
                     </button>
                   )}
                   <button 
@@ -341,6 +380,76 @@ const ProfileSettingsModal = ({ isOpen, onClose, user, onUpdate }) => {
                  </div>
                )}
 
+               {/* Tab: Background & AutoStart (Android Native) */}
+               {activeTab === 'background' && isAndroidNative && (
+                 <div className="space-y-6 max-w-lg text-left">
+                    <section className="space-y-4">
+                       <h3 className="text-sm font-black text-brand-primary uppercase tracking-widest flex items-center gap-2">
+                          <BatteryCharging className="w-4 h-4" /> Background Playback & AutoStart
+                       </h3>
+                       <p className="text-xs text-brand-muted leading-relaxed">
+                          Some phones ({bgStatus?.manufacturer || 'Android'}) aggressively stop background apps when the screen turns off. Allow unrestricted battery and AutoStart so playback stays alive.
+                       </p>
+
+                       <div className="bg-white/[0.02] border border-white/5 rounded-2xl p-5 space-y-4">
+                          <div className="flex items-center justify-between gap-3">
+                             <div>
+                                <p className="text-xs font-bold text-white">Battery Optimization</p>
+                                <p className="text-[11px] text-brand-muted mt-0.5">
+                                   {bgStatus?.ignoringBatteryOptimizations
+                                     ? 'Unrestricted — protected from system battery killer'
+                                     : 'Optimized — system may pause audio in background'}
+                                </p>
+                             </div>
+                             <span className={`px-2.5 py-1 rounded-full text-[10px] font-bold shrink-0 ${bgStatus?.ignoringBatteryOptimizations ? 'bg-emerald-500/15 text-emerald-400' : 'bg-amber-500/15 text-amber-300'}`}>
+                                {bgStatus?.ignoringBatteryOptimizations ? 'Allowed' : 'Restricted'}
+                             </span>
+                          </div>
+
+                          <button
+                            type="button"
+                            onClick={async () => {
+                              try {
+                                await WaveBackground.requestIgnoreBatteryOptimizations();
+                                setTimeout(refreshBgStatus, 1000);
+                              } catch {
+                                toast.error('Could not open battery settings');
+                              }
+                            }}
+                            className="w-full py-2.5 px-4 rounded-xl bg-brand-primary text-brand-dark font-bold text-xs hover:bg-brand-accent transition-colors"
+                          >
+                             {bgStatus?.ignoringBatteryOptimizations ? 'Manage Battery Settings' : 'Allow Unrestricted Battery'}
+                          </button>
+                       </div>
+
+                       <div className="bg-white/[0.02] border border-white/5 rounded-2xl p-5 space-y-3">
+                          <div>
+                             <p className="text-xs font-bold text-white">AutoStart & Background Lock</p>
+                             <p className="text-[11px] text-brand-muted mt-0.5">
+                                {bgStatus?.hasAutoStartSettings
+                                  ? `Open ${bgStatus.manufacturer} AutoStart / startup settings and enable Wave.`
+                                  : 'Open App Info > Battery and select "Unrestricted" / "Allow background activity".'}
+                             </p>
+                          </div>
+                          <button
+                            type="button"
+                            onClick={async () => {
+                              try {
+                                await WaveBackground.openAutoStartSettings();
+                              } catch {
+                                toast.error('Could not open AutoStart settings');
+                              }
+                            }}
+                            className="w-full py-2.5 px-4 rounded-xl bg-white/10 text-white font-bold text-xs hover:bg-white/15 transition-colors flex items-center justify-center gap-2"
+                          >
+                             <Shield className="w-4 h-4 text-brand-primary" />
+                             Open AutoStart / Background Settings
+                          </button>
+                       </div>
+                    </section>
+                 </div>
+               )}
+
                {/* Tab: About */}
                {activeTab === 'about' && (
                  <div className="space-y-8 max-w-lg text-left">
@@ -349,13 +458,79 @@ const ProfileSettingsModal = ({ isOpen, onClose, user, onUpdate }) => {
                        <div className="bg-white/[0.02] border border-white/5 rounded-2xl p-6 space-y-4">
                           <div className="flex justify-between items-center">
                              <span className="text-xs font-bold text-white">Version</span>
-                             <span className="text-xs font-medium text-brand-muted">2.2.0 (Build 943)</span>
+                             <span className="text-xs font-medium text-brand-muted">2.2.0 (Build 2)</span>
                           </div>
                           <div className="flex justify-between items-center">
                              <span className="text-xs font-bold text-white">Environment</span>
                              <span className="text-xs font-medium text-brand-muted">Production (Cloud)</span>
                           </div>
+                          <div className="flex justify-between items-center">
+                             <span className="text-xs font-bold text-white">Telemetry Consent</span>
+                             <button
+                               type="button"
+                               onClick={() => {
+                                 const next = !(consentState?.accepted);
+                                 const updated = saveStoredConsent(next, TERMS_VERSION);
+                                 setConsentState(updated);
+                                 trackTelemetry(next ? 'consent_accepted' : 'consent_declined', { source: 'settings' }, true);
+                                 toast.success(next ? 'Diagnostics consent enabled' : 'Diagnostics consent disabled');
+                               }}
+                               className={`px-3 py-1 rounded-full text-[11px] font-bold transition-colors ${consentState?.accepted ? 'bg-emerald-500/15 text-emerald-400' : 'bg-white/10 text-brand-muted hover:text-white'}`}
+                             >
+                               {consentState?.accepted ? 'Accepted' : 'Essential Only'}
+                             </button>
+                          </div>
                        </div>
+
+                       <button
+                         type="button"
+                         onClick={() => setShowTermsModal(true)}
+                         className="w-full flex items-center justify-between p-4 bg-white/[0.02] border border-white/5 rounded-2xl hover:bg-white/[0.05] transition-all"
+                       >
+                          <div className="flex items-center gap-3">
+                             <FileText className="w-5 h-5 text-brand-primary" />
+                             <span className="text-xs font-bold text-white">Terms & Privacy Disclosure</span>
+                          </div>
+                          <ChevronRight className="w-4 h-4 text-brand-muted" />
+                       </button>
+
+                       {isAndroidNative && permStatus && (
+                         <div className="bg-white/[0.02] border border-white/5 rounded-2xl p-5 space-y-3">
+                            <div className="flex items-center justify-between">
+                               <p className="text-xs font-bold text-white">Device Permissions</p>
+                               <button
+                                 type="button"
+                                 onClick={async () => {
+                                   try {
+                                     const res = await WavePermissions.requestAppPermissions();
+                                     setPermStatus(res);
+                                     trackTelemetry('permissions_updated', res);
+                                   } catch {
+                                     toast.error('Could not request permissions');
+                                   }
+                                 }}
+                                 className="text-[11px] font-bold text-brand-primary hover:underline"
+                               >
+                                 Request Permissions
+                               </button>
+                            </div>
+                            <div className="grid grid-cols-2 gap-2 text-[11px]">
+                               {[
+                                 { label: 'Camera', val: permStatus.camera },
+                                 { label: 'Microphone', val: permStatus.microphone },
+                                 { label: 'Storage', val: permStatus.storage },
+                                 { label: 'Notifications', val: permStatus.notifications },
+                               ].map(item => (
+                                 <div key={item.label} className="flex items-center justify-between bg-white/[0.02] px-3 py-2 rounded-xl border border-white/5">
+                                   <span className="text-white/75">{item.label}</span>
+                                   <span className={item.val === 'granted' ? 'text-emerald-400 font-bold' : 'text-amber-300 font-bold'}>
+                                     {item.val || 'unknown'}
+                                   </span>
+                                 </div>
+                               ))}
+                            </div>
+                         </div>
+                       )}
                     </section>
 
                     <section className="space-y-4">
@@ -414,6 +589,8 @@ const ProfileSettingsModal = ({ isOpen, onClose, user, onUpdate }) => {
         </div>
       )}
     </AnimatePresence>
+    <TermsModal isOpen={showTermsModal} onClose={() => setShowTermsModal(false)} />
+    </>
   );
 };
 

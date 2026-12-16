@@ -41,7 +41,13 @@ export const PlayerProvider = ({ children }) => {
   const preloadAudioRef = useRef(new Audio()); // Hidden audio element for preloading next track
   const accumulatedDurationRef = useRef(0);
   const lastPlayTimeRef = useRef(null);
-  const user = JSON.parse(localStorage.getItem('user') || '{}');
+  const user = (() => {
+    try {
+      return JSON.parse(localStorage.getItem('user') || '{}') || {};
+    } catch {
+      return {};
+    }
+  })();
 
   // Enforce aggressive pre-buffering for high quality audio streams, but smart load the next track
   useEffect(() => {
@@ -112,7 +118,7 @@ export const PlayerProvider = ({ children }) => {
         case 'music-controls-destroy':
           audioRef.current?.pause();
           setIsPlaying(false);
-          try { CapacitorMusicControls.updateIsPlaying({ isPlaying: false }); } catch (e) { }
+          try { CapacitorMusicControls.updateIsPlaying({ isPlaying: false })?.catch?.(() => { }); } catch (e) { }
           break;
       }
     };
@@ -128,7 +134,7 @@ export const PlayerProvider = ({ children }) => {
       return () => {
         if (listenerObj) listenerObj.remove();
         document.removeEventListener("controlsNotification", androidListener);
-        try { CapacitorMusicControls.destroy(); } catch (e) { }
+        try { CapacitorMusicControls.destroy()?.catch?.(() => { }); } catch (e) { }
       };
     } catch (err) {
       console.error("Music Controls init failed", err);
@@ -653,7 +659,7 @@ export const PlayerProvider = ({ children }) => {
       if ('mediaSession' in navigator) navigator.mediaSession.playbackState = 'paused';
       try {
         if (window.Capacitor?.isNativePlatform()) {
-          CapacitorMusicControls.updateIsPlaying({ isPlaying: false });
+          CapacitorMusicControls.updateIsPlaying({ isPlaying: false })?.catch?.(() => { });
         }
       } catch (e) { }
     } else {
@@ -661,7 +667,7 @@ export const PlayerProvider = ({ children }) => {
       if ('mediaSession' in navigator) navigator.mediaSession.playbackState = 'playing';
       try {
         if (window.Capacitor?.isNativePlatform()) {
-          CapacitorMusicControls.updateIsPlaying({ isPlaying: true });
+          CapacitorMusicControls.updateIsPlaying({ isPlaying: true })?.catch?.(() => { });
         }
       } catch (e) { }
     }

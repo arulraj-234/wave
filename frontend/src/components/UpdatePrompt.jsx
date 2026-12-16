@@ -1,28 +1,54 @@
 import React, { useState, useEffect } from 'react';
 import { motion, AnimatePresence } from 'motion/react';
 import { DownloadCloud, X } from 'lucide-react';
+import { App as CapacitorApp } from '@capacitor/app';
 import pkg from '../../package.json';
+
+const compareSemver = (a = '0.0.0', b = '0.0.0') => {
+  const pa = String(a).replace(/^v/i, '').split('.').map(n => parseInt(n, 10) || 0);
+  const pb = String(b).replace(/^v/i, '').split('.').map(n => parseInt(n, 10) || 0);
+  const len = Math.max(pa.length, pb.length, 3);
+  for (let i = 0; i < len; i++) {
+    const diff = (pa[i] || 0) - (pb[i] || 0);
+    if (diff !== 0) return diff;
+  }
+  return 0;
+};
 
 const UpdatePrompt = () => {
   const [updateData, setUpdateData] = useState(null);
   const [isVisible, setIsVisible] = useState(false);
 
   useEffect(() => {
-    // Only check for updates if we are running in the native Android App (Capacitor)
-    const isCapacitor = window.Capacitor !== undefined;
+    // Only check for native APK updates inside the Capacitor Android app
+    const isCapacitor = typeof window !== 'undefined' && window.Capacitor?.isNativePlatform?.();
     if (!isCapacitor) return;
 
     const checkForUpdates = async () => {
       try {
+        let installedVersion = pkg.version || '2.2.0';
+        let installedBuild = 0;
+        try {
+          const info = await CapacitorApp.getInfo();
+          if (info?.version) installedVersion = info.version;
+          if (info?.build) installedBuild = parseInt(info.build, 10) || 0;
+        } catch {
+          // Fallback to package.json version if native getInfo is unavailable
+        }
+
         // Fetch the remote version manifest from Vercel
-        const response = await fetch('https://wavemusic-six.vercel.app/version.json', { cache: 'no-store' });
+        const response = await fetch(`https://wavemusic-six.vercel.app/version.json?t=${Date.now()}`, { cache: 'no-store' });
         if (!response.ok) return;
-        
+
         const data = await response.json();
-        
-        // Compare versions (semver naive check)
-        const currentVersion = pkg.version || '2.1.0';
-        if (data.version && data.version > currentVersion) {
+        if (!data?.download_url) return;
+
+        const versionCmp = data.version ? compareSemver(data.version, installedVersion) : 0;
+        const remoteBuild = parseInt(data.build_number, 10) || 0;
+        const hasNewerVersion = versionCmp > 0;
+        const hasNewerBuild = versionCmp === 0 && installedBuild > 0 && remoteBuild > installedBuild;
+
+        if (hasNewerVersion || hasNewerBuild) {
           setUpdateData(data);
           setIsVisible(true);
         }
@@ -37,6 +63,11 @@ const UpdatePrompt = () => {
   }, []);
 
   if (!isVisible || !updateData) return null;
+
+  const handleInstall = () => {
+    setIsVisible(false);
+    window.open(updateData.download_url, '_blank', 'noopener,noreferrer');
+  };
 
   return (
     <AnimatePresence>
@@ -77,14 +108,13 @@ const UpdatePrompt = () => {
             >
               Later
             </button>
-            <a
-              href={updateData.download_url}
-              download="wave.apk"
-              onClick={() => setIsVisible(false)}
+            <button
+              type="button"
+              onClick={handleInstall}
               className="flex-1 py-2 rounded-xl text-xs font-bold bg-brand-primary text-brand-dark hover:bg-brand-accent transition-colors text-center shadow-lg shadow-brand-primary/20"
             >
-              Install Now 🚀
-            </a>
+              Install Now
+            </button>
           </div>
         </div>
       </motion.div>

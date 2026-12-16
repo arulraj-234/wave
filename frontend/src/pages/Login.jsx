@@ -6,6 +6,7 @@ import { Lock, Mail, Eye, EyeOff, AlertTriangle } from 'lucide-react';
 import WaveLogo from '../components/Logo';
 import Plasma from '../components/Plasma';
 import { useToast } from '../context/ToastContext';
+import { trackTelemetry } from '../utils/telemetry';
 
 const Login = ({ setAuth }) => {
   const [loginId, setLoginId] = useState('');
@@ -37,6 +38,7 @@ const Login = ({ setAuth }) => {
       const role = user.role || response.data.user.role;
 
       setAuth(true);
+      trackTelemetry('login', { role });
 
       if (role === 'admin') navigate('/admin', { replace: true });
       else if (role === 'artist') navigate('/artist', { replace: true });

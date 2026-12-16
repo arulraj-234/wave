@@ -98,10 +98,8 @@ export const Plasma = ({
   const containerRef = useRef(null);
   const mousePos = useRef({ x: 0, y: 0 });
 
-  if (reducedEffects) return null;
-
   useEffect(() => {
-    if (!containerRef.current) return;
+    if (reducedEffects || !containerRef.current) return;
     const containerEl = containerRef.current;
 
     const useCustomColor = color ? 1.0 : 0.0;
@@ -205,7 +203,9 @@ export const Plasma = ({
         console.warn('Canvas already removed from container');
       }
     };
-  }, [color, speed, direction, scale, opacity, mouseInteractive]);
+  }, [color, speed, direction, scale, opacity, mouseInteractive, reducedEffects]);
+
+  if (reducedEffects) return null;
 
   return <div ref={containerRef} className="plasma-container" />;
 };

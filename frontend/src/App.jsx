@@ -12,6 +12,8 @@ const Onboarding = lazy(() => import('./pages/Onboarding'));
 import { StatusBar, Style } from '@capacitor/status-bar';
 import ErrorBoundary from './components/ErrorBoundary';
 import UpdatePrompt from './components/UpdatePrompt';
+import BackgroundPrompt from './components/BackgroundPrompt';
+import ConsentModal from './components/ConsentModal';
 const ProtectedRoute = ({ children, allowedRoles, isAuthenticated }) => {
   const user = JSON.parse(localStorage.getItem('user') || '{}');
   if (!isAuthenticated) return <Navigate to="/login" replace />;
@@ -198,7 +200,9 @@ function App() {
   return (
     <ErrorBoundary>
       <Router>
+        <ConsentModal />
         <UpdatePrompt />
+        <BackgroundPrompt />
         <div className="min-h-screen flex flex-col">
           {/* Offline banner */}
           {isOffline && (

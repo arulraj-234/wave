@@ -3,6 +3,8 @@
   "appName": "Wave",
   "webDir": "dist",
   "server": {
+    "url": "https://wavemusic-six.vercel.app",
+    "errorPath": "index.html",
     "cleartext": true,
     "androidScheme": "https"
   },

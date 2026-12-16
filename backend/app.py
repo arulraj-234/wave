@@ -10,6 +10,7 @@ from routes.stats import stats_bp
 from routes.albums import albums_bp
 from routes.jiosaavn import jiosaavn_bp
 from routes.issues import issues_bp
+from routes.telemetry import telemetry_bp
 from routes.recommend import recommend_bp
 
 app = Flask(__name__)
@@ -63,6 +64,7 @@ app.register_blueprint(stats_bp, url_prefix='/api/stats')
 app.register_blueprint(albums_bp, url_prefix='/api/albums')
 app.register_blueprint(jiosaavn_bp, url_prefix='/api/jiosaavn')
 app.register_blueprint(issues_bp, url_prefix='/api/issues')
+app.register_blueprint(telemetry_bp, url_prefix='/api/telemetry')
 app.register_blueprint(recommend_bp, url_prefix='/api/recommend')
 
 # Serve static audio files (legacy path)
