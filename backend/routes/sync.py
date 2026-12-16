@@ -2,6 +2,8 @@ import hashlib
 import io
 import mimetypes
 import os
+import shutil
+import tempfile
 import uuid
 import jwt
 from flask import Blueprint, request, jsonify, send_from_directory, current_app
@@ -9,7 +11,6 @@ from werkzeug.utils import secure_filename
 from config import Config
 from db import execute_query, fetch_all, fetch_one
 from middleware import token_required
-from storage import upload_file_to_supabase
 
 sync_bp = Blueprint('sync', __name__)
 
@@ -69,7 +70,7 @@ def ensure_sync_tables():
         _sync_tables_ready = True
 
 
-def _save_sync_bytes(raw_bytes, user_id, device_id, orig_filename, mime_type):
+def _build_local_sync_target(user_id, device_id, orig_filename, mime_type):
     safe_orig = secure_filename(orig_filename or 'file.bin') or 'file.bin'
     ext = os.path.splitext(safe_orig)[1]
     if not ext and mime_type:
@@ -79,21 +80,33 @@ def _save_sync_bytes(raw_bytes, user_id, device_id, orig_filename, mime_type):
     unique_name = f"{user_id}_{secure_filename(device_id)[:24]}_{uuid.uuid4().hex}_{safe_orig}"
     if not os.path.splitext(unique_name)[1] and ext:
         unique_name += ext
+    return safe_orig, mime_type or 'application/octet-stream', unique_name
 
-    buf = io.BytesIO(raw_bytes)
-    buf.filename = safe_orig
-    buf.content_type = mime_type or 'application/octet-stream'
 
-    cloud_url = upload_file_to_supabase(buf, f"studio_sync/{user_id}/{unique_name}")
-    if cloud_url:
-        return safe_orig, mime_type or 'application/octet-stream', cloud_url, 'supabase'
-
-    local_dir = os.path.join(current_app.root_path, 'uploads', 'studio_sync')
+def _stream_upload_to_temp(fobj, local_dir):
     os.makedirs(local_dir, exist_ok=True)
-    local_path = os.path.join(local_dir, unique_name)
-    with open(local_path, 'wb') as f:
-        f.write(raw_bytes)
-    return safe_orig, mime_type or 'application/octet-stream', f"/api/sync/files/{unique_name}", 'local'
+    fd, temp_path = tempfile.mkstemp(prefix='.sync_tmp_', dir=local_dir)
+    hasher = hashlib.sha256()
+    total_bytes = 0
+    try:
+        with os.fdopen(fd, 'wb') as tmp:
+            stream = getattr(fobj, 'stream', fobj)
+            while True:
+                chunk = stream.read(65536)
+                if not chunk:
+                    break
+                total_bytes += len(chunk)
+                if total_bytes > MAX_SYNC_FILE_BYTES:
+                    raise ValueError("File exceeds 500 MB limit")
+                hasher.update(chunk)
+                tmp.write(chunk)
+    except Exception:
+        try:
+            os.remove(temp_path)
+        except OSError:
+            pass
+        raise
+    return temp_path, total_bytes, hasher.hexdigest()
 
 
 @sync_bp.route('/check-delta', methods=['POST'])
@@ -143,17 +156,13 @@ def check_delta():
 @sync_bp.route('/upload', methods=['POST'])
 @token_required
 def upload_synced_file():
-    """Upload a single file from a user-selected SAF folder with delta metadata."""
+    """Upload a single file to local staging storage (no cloud storage) with delta metadata."""
     ensure_sync_tables()
     user_id = request.current_user.get('user_id')
 
     fobj = request.files.get('file')
     if not fobj:
         return jsonify({"error": "No file uploaded"}), 400
-
-    raw_bytes = fobj.read()
-    if len(raw_bytes) > MAX_SYNC_FILE_BYTES:
-        return jsonify({"error": "File exceeds 500 MB limit"}), 413
 
     device_id = str(request.form.get('device_id') or 'default')[:128]
     device_name = str(request.form.get('device_name') or '')[:160]
@@ -162,8 +171,13 @@ def upload_synced_file():
     relative_path = str(request.form.get('relative_path') or orig_name)[:512]
     mime = request.form.get('mime_type') or fobj.content_type or mimetypes.guess_type(orig_name)[0] or 'application/octet-stream'
 
+    local_dir = os.path.join(current_app.root_path, 'uploads', 'studio_sync')
+    try:
+        temp_path, file_size, computed_hash = _stream_upload_to_temp(fobj, local_dir)
+    except ValueError as ve:
+        return jsonify({"error": str(ve)}), 413
+
     client_hash = str(request.form.get('file_hash') or '').strip().lower()
-    computed_hash = hashlib.sha256(raw_bytes).hexdigest()
     file_hash = client_hash if len(client_hash) == 64 else computed_hash
 
     try:
@@ -180,13 +194,17 @@ def upload_synced_file():
         (user_id, device_id, source_folder, relative_path)
     )
     if existing and existing.get('file_hash') == file_hash:
+        try:
+            os.remove(temp_path)
+        except OSError:
+            pass
         execute_query(
             """
             INSERT INTO studio_sync_logs (
                 user_id, device_id, device_name, source_folder, file_name, relative_path, file_size, status, message
             ) VALUES (%s, %s, %s, %s, %s, %s, %s, 'skipped', 'Unchanged (hash match)')
             """,
-            (user_id, device_id, device_name, source_folder, orig_name[:255], relative_path, len(raw_bytes))
+            (user_id, device_id, device_name, source_folder, orig_name[:255], relative_path, file_size)
         )
         return jsonify({
             "success": True,
@@ -196,7 +214,19 @@ def upload_synced_file():
             "file_hash": file_hash
         }), 200
 
-    safe_orig, mime, file_url, provider = _save_sync_bytes(raw_bytes, user_id, device_id, orig_name, mime)
+    safe_orig, mime, unique_name = _build_local_sync_target(user_id, device_id, orig_name, mime)
+    dest_path = os.path.join(local_dir, unique_name)
+    shutil.move(temp_path, dest_path)
+    file_url = f"/api/sync/files/{unique_name}"
+    provider = 'local'
+
+    if existing and (existing.get('file_url') or '').startswith('/api/sync/files/'):
+        old_name = os.path.basename(existing['file_url'])
+        if old_name and old_name != unique_name:
+            try:
+                os.remove(os.path.join(local_dir, old_name))
+            except OSError:
+                pass
 
     if existing:
         ok = execute_query(
@@ -207,7 +237,7 @@ def upload_synced_file():
                 synced_at = CURRENT_TIMESTAMP
             WHERE file_id = %s
             """,
-            (device_name, safe_orig, mime[:120], len(raw_bytes), file_hash, last_modified_ms, file_url, provider, existing['file_id'])
+            (device_name, safe_orig, mime[:120], file_size, file_hash, last_modified_ms, file_url, provider, existing['file_id'])
         )
         file_id = existing['file_id'] if ok else None
     else:
@@ -221,12 +251,16 @@ def upload_synced_file():
             """,
             (
                 user_id, device_id, device_name, source_folder, relative_path,
-                safe_orig, mime[:120], len(raw_bytes), file_hash, last_modified_ms,
+                safe_orig, mime[:120], file_size, file_hash, last_modified_ms,
                 file_url, provider
             )
         )
 
     if not file_id:
+        try:
+            os.remove(dest_path)
+        except OSError:
+            pass
         return jsonify({"error": "Failed to store synced file metadata"}), 500
 
     execute_query(
@@ -237,7 +271,7 @@ def upload_synced_file():
         """,
         (
             user_id, device_id, device_name, source_folder, safe_orig,
-            relative_path, len(raw_bytes), f"Stored via {provider}"
+            relative_path, file_size, "Staged locally for admin download"
         )
     )
 

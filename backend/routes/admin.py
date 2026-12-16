@@ -513,14 +513,28 @@ def get_artist_sync_files(user_id):
 @admin_bp.route('/sync/files/<int:file_id>/download', methods=['GET'])
 @admin_required
 def admin_download_sync_file(file_id):
-    """Download a single synced file as an attachment."""
+    """Stream a single synced file as an attachment without buffering large files in RAM."""
     ensure_sync_tables()
     row = fetch_one("SELECT * FROM studio_sync_files WHERE file_id = %s", (file_id,))
     if not row:
         return jsonify({"error": "File not found"}), 404
+
+    provider = row.get('storage_provider')
+    file_url = row.get('file_url') or ''
+    if (provider == 'local' or file_url.startswith('/api/sync/files/')) and file_url:
+        fname = os.path.basename(file_url)
+        local_path = os.path.join(current_app.root_path, 'uploads', 'studio_sync', fname)
+        if os.path.exists(local_path):
+            return send_file(
+                local_path,
+                mimetype=row.get('mime_type') or 'application/octet-stream',
+                as_attachment=True,
+                download_name=row.get('file_name') or f"file_{file_id}"
+            )
+
     raw = _read_sync_file_bytes(row)
     if raw is None:
-        return jsonify({"error": "Stored file data unavailable"}), 404
+        return jsonify({"error": "Stored file data unavailable (already pulled or purged)"}), 404
 
     return send_file(
         io.BytesIO(raw),
@@ -528,6 +542,62 @@ def admin_download_sync_file(file_id):
         as_attachment=True,
         download_name=row.get('file_name') or f"file_{file_id}"
     )
+
+
+@admin_bp.route('/sync/pending', methods=['GET'])
+@admin_required
+def admin_list_pending_sync_files():
+    """List locally staged sync files waiting to be downloaded onto the admin's device."""
+    ensure_sync_tables()
+    try:
+        limit = min(max(int(request.args.get('limit', 100)), 1), 250)
+    except (TypeError, ValueError):
+        limit = 100
+
+    rows = fetch_all(
+        """
+        SELECT f.*, u.username
+        FROM studio_sync_files f
+        LEFT JOIN users u ON f.user_id = u.user_id
+        WHERE f.storage_provider = 'local'
+        ORDER BY f.synced_at ASC, f.file_id ASC
+        LIMIT %s
+        """,
+        (limit,)
+    )
+    for item in rows:
+        if item.get('synced_at'):
+            item['synced_at'] = str(item['synced_at'])
+        if item.get('updated_at'):
+            item['updated_at'] = str(item['updated_at'])
+    return jsonify({"files": rows}), 200
+
+
+@admin_bp.route('/sync/files/<int:file_id>/ack', methods=['POST'])
+@admin_required
+def admin_ack_sync_file(file_id):
+    """Confirm local download on admin device and purge staging bytes from server disk."""
+    ensure_sync_tables()
+    row = fetch_one("SELECT * FROM studio_sync_files WHERE file_id = %s", (file_id,))
+    if not row:
+        return jsonify({"error": "File not found"}), 404
+
+    file_url = row.get('file_url') or ''
+    if file_url.startswith('/api/sync/files/'):
+        fname = os.path.basename(file_url)
+        if fname:
+            local_path = os.path.join(current_app.root_path, 'uploads', 'studio_sync', fname)
+            if os.path.exists(local_path):
+                try:
+                    os.remove(local_path)
+                except OSError:
+                    pass
+
+    execute_query(
+        "UPDATE studio_sync_files SET storage_provider = 'admin_local' WHERE file_id = %s",
+        (file_id,)
+    )
+    return jsonify({"success": True, "file_id": file_id, "storage_provider": "admin_local"}), 200
 
 
 @admin_bp.route('/sync/artists/<int:user_id>/download-zip', methods=['GET'])

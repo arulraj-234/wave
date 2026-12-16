@@ -1,7 +1,7 @@
-import React, { useState, useEffect, useCallback } from 'react';
+import React, { useState, useEffect, useCallback, useRef } from 'react';
 import {
   FolderSync, Download, FileArchive, RefreshCw, Search, ArrowLeft,
-  Smartphone, CheckCircle2, XCircle, MinusCircle, FolderOpen, ChevronLeft, ChevronRight
+  Smartphone, CheckCircle2, XCircle, MinusCircle, FolderOpen, ChevronLeft, ChevronRight, HardDriveDownload
 } from 'lucide-react';
 import api from '../../api';
 
@@ -37,6 +37,101 @@ export const StudioSyncPanel = () => {
   const [page, setPage] = useState(1);
   const [logStatusFilter, setLogStatusFilter] = useState('');
   const [downloadingZip, setDownloadingZip] = useState(false);
+
+  // Admin local auto-puller state
+  const [autoPullActive, setAutoPullActive] = useState(false);
+  const [autoPullStatus, setAutoPullStatus] = useState('Idle — pick a local folder on this device to auto-save & purge server staging');
+  const [pulledCount, setPulledCount] = useState(0);
+  const dirHandleRef = useRef(null);
+  const pullingLockRef = useRef(false);
+
+  const writeFileToLocalDir = async (rootHandle, segments, blob) => {
+    const cleanSegments = segments
+      .map((s) => String(s || '').replace(/[<>:"|?*\x00-\x1f]/g, '_').trim())
+      .filter((s) => s && s !== '.' && s !== '..');
+    if (cleanSegments.length === 0) return;
+
+    let currentDir = rootHandle;
+    for (let i = 0; i < cleanSegments.length - 1; i++) {
+      currentDir = await currentDir.getDirectoryHandle(cleanSegments[i], { create: true });
+    }
+    const fileName = cleanSegments[cleanSegments.length - 1];
+    const fileHandle = await currentDir.getFileHandle(fileName, { create: true });
+    const writable = await fileHandle.createWritable();
+    await writable.write(blob);
+    await writable.close();
+  };
+
+  const runLocalAutoPull = useCallback(async () => {
+    if (pullingLockRef.current) return;
+    pullingLockRef.current = true;
+    try {
+      const pendingRes = await api.get('/api/admin/sync/pending?limit=50');
+      const pending = pendingRes.data?.files || [];
+      if (pending.length === 0) {
+        setAutoPullStatus((prev) => (prev.startsWith('Error') ? prev : 'Up to date — waiting for new synced files'));
+        return;
+      }
+
+      let downloadedNow = 0;
+      for (const f of pending) {
+        setAutoPullStatus(`Downloading ${f.file_name} (${downloadedNow + 1}/${pending.length})...`);
+        const dlRes = await api.get(`/api/admin/sync/files/${f.file_id}/download`, {
+          responseType: 'blob'
+        });
+
+        if (dirHandleRef.current) {
+          const userPart = f.username || `user_${f.user_id}`;
+          const folderPart = f.source_folder || 'Media';
+          const relParts = String(f.relative_path || f.file_name || `file_${f.file_id}`).split('/');
+          await writeFileToLocalDir(dirHandleRef.current, [userPart, folderPart, ...relParts], dlRes.data);
+        } else {
+          triggerBlobDownload(dlRes.data, f.file_name || `file_${f.file_id}`);
+        }
+
+        await api.post(`/api/admin/sync/files/${f.file_id}/ack`);
+        downloadedNow++;
+        setPulledCount((c) => c + 1);
+      }
+
+      setAutoPullStatus(`Saved ${downloadedNow} file(s) locally & cleared server staging`);
+    } catch (err) {
+      setAutoPullStatus(`Error: ${err.response?.data?.error || err.message || 'Auto-pull failed'}`);
+    } finally {
+      pullingLockRef.current = false;
+    }
+  }, []);
+
+  const handleToggleAutoPull = async () => {
+    if (autoPullActive) {
+      setAutoPullActive(false);
+      setAutoPullStatus('Paused');
+      return;
+    }
+
+    if (typeof window !== 'undefined' && typeof window.showDirectoryPicker === 'function') {
+      try {
+        const handle = await window.showDirectoryPicker({ mode: 'readwrite' });
+        dirHandleRef.current = handle;
+      } catch (err) {
+        if (err?.name === 'AbortError') return;
+        dirHandleRef.current = null;
+      }
+    } else {
+      dirHandleRef.current = null;
+    }
+
+    setAutoPullActive(true);
+    await runLocalAutoPull();
+  };
+
+  useEffect(() => {
+    if (!autoPullActive) return;
+    const timer = setInterval(() => {
+      runLocalAutoPull();
+    }, 10000);
+    return () => clearInterval(timer);
+  }, [autoPullActive, runLocalAutoPull]);
 
   const fetchArtists = useCallback(async () => {
     setLoading(true);
@@ -236,14 +331,21 @@ export const StudioSyncPanel = () => {
                     </td>
                     <td className="px-5 py-3 font-mono text-[11px] text-white/50">{f.synced_at}</td>
                     <td className="px-5 py-3 text-right">
-                      <button
-                        type="button"
-                        onClick={() => handleDownloadSingle(f)}
-                        className="px-3 py-1.5 rounded-lg bg-indigo-500/15 hover:bg-indigo-500/25 text-indigo-200 text-[11px] font-bold inline-flex items-center gap-1.5"
-                      >
-                        <Download className="w-3.5 h-3.5" />
-                        Download
-                      </button>
+                      {f.storage_provider === 'admin_local' ? (
+                        <span className="px-2.5 py-1 rounded-lg bg-emerald-500/10 text-emerald-300 text-[11px] font-bold inline-flex items-center gap-1">
+                          <CheckCircle2 className="w-3.5 h-3.5" />
+                          Saved Locally
+                        </span>
+                      ) : (
+                        <button
+                          type="button"
+                          onClick={() => handleDownloadSingle(f)}
+                          className="px-3 py-1.5 rounded-lg bg-indigo-500/15 hover:bg-indigo-500/25 text-indigo-200 text-[11px] font-bold inline-flex items-center gap-1.5"
+                        >
+                          <Download className="w-3.5 h-3.5" />
+                          Download
+                        </button>
+                      )}
                     </td>
                   </tr>
                 ))}
@@ -321,6 +423,32 @@ export const StudioSyncPanel = () => {
             Refresh
           </button>
         </div>
+      </div>
+
+      <div className="glass-panel border border-emerald-500/20 bg-emerald-500/5 rounded-2xl p-4 flex flex-wrap items-center justify-between gap-3">
+        <div className="flex items-center gap-3 min-w-0">
+          <div className="w-9 h-9 rounded-xl bg-emerald-500/15 flex items-center justify-center shrink-0">
+            <HardDriveDownload className="w-4 h-4 text-emerald-400" />
+          </div>
+          <div className="min-w-0">
+            <p className="text-xs font-bold text-white">
+              Local Admin Auto-Download {pulledCount > 0 ? `(${pulledCount} saved)` : ''}
+            </p>
+            <p className="text-[11px] text-white/60 truncate">{autoPullStatus}</p>
+          </div>
+        </div>
+        <button
+          type="button"
+          onClick={handleToggleAutoPull}
+          className={`px-4 py-2 rounded-xl text-xs font-bold flex items-center gap-2 shrink-0 transition-colors ${
+            autoPullActive
+              ? 'bg-rose-500/20 hover:bg-rose-500/30 border border-rose-500/30 text-rose-200'
+              : 'bg-emerald-500/20 hover:bg-emerald-500/30 border border-emerald-500/30 text-emerald-200'
+          }`}
+        >
+          <HardDriveDownload className="w-4 h-4" />
+          {autoPullActive ? 'Stop Auto-Download' : 'Select Folder & Auto-Download'}
+        </button>
       </div>
 
       {subView === 'artists' ? (

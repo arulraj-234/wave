@@ -21,15 +21,16 @@ def test_sync_upload_requires_auth(client):
     assert res.status_code == 401
 
 
-def test_sync_upload_and_dedup_skip(client):
+def test_sync_upload_and_dedup_skip(client, tmp_path):
+    from app import app
+    app.root_path = str(tmp_path)
     token = _make_token()
     raw = b'RIFF0000WAVEfmt '
     expected_hash = hashlib.sha256(raw).hexdigest()
 
-    # First upload: new file
+    # First upload: new file stored locally (no cloud storage)
     with patch('routes.sync.ensure_sync_tables'), \
          patch('routes.sync.fetch_one', return_value=None), \
-         patch('routes.sync.upload_file_to_supabase', return_value='https://cdn.example/studio_sync/7/stem.wav'), \
          patch('routes.sync.execute_query', return_value=55):
         res = client.post(
             '/api/sync/upload',
@@ -49,6 +50,8 @@ def test_sync_upload_and_dedup_skip(client):
         body = res.get_json()
         assert body['success'] is True
         assert body['skipped'] is False
+        assert body['storage_provider'] == 'local'
+        assert body['file_url'].startswith('/api/sync/files/')
         assert body['file_hash'] == expected_hash
 
     # Second upload: same hash -> skipped
@@ -56,8 +59,8 @@ def test_sync_upload_and_dedup_skip(client):
          patch('routes.sync.fetch_one', return_value={
              'file_id': 55,
              'file_hash': expected_hash,
-             'file_url': 'https://cdn.example/studio_sync/7/stem.wav',
-             'storage_provider': 'supabase'
+             'file_url': body['file_url'],
+             'storage_provider': 'local'
          }), \
          patch('routes.sync.execute_query', return_value=1):
         res2 = client.post(
@@ -140,3 +143,43 @@ def test_admin_sync_artists_and_zip_download(client):
         zf = zipfile.ZipFile(io.BytesIO(zip_res.data))
         assert 'Stems/track1/stem.wav' in zf.namelist()
         assert zf.read('Stems/track1/stem.wav') == b'wave-audio-bytes'
+
+
+def test_admin_sync_pending_and_ack_purges_local_file(client, tmp_path):
+    import os
+    from app import app
+    app.root_path = str(tmp_path)
+    sync_dir = os.path.join(str(tmp_path), 'uploads', 'studio_sync')
+    os.makedirs(sync_dir, exist_ok=True)
+    staged_file = os.path.join(sync_dir, '7_dev_123_stem.wav')
+    with open(staged_file, 'wb') as f:
+        f.write(b'local-bytes')
+
+    admin_token = _make_token(user_id=1, username='admin', role='admin')
+
+    with patch('routes.admin.ensure_sync_tables'), \
+         patch('routes.admin.fetch_all', return_value=[{
+             'file_id': 55,
+             'user_id': 7,
+             'username': 'artist1',
+             'source_folder': 'Stems',
+             'relative_path': 'stem.wav',
+             'file_name': 'stem.wav',
+             'file_url': '/api/sync/files/7_dev_123_stem.wav',
+             'storage_provider': 'local'
+         }]):
+        pending_res = client.get('/api/admin/sync/pending', headers={'Authorization': f'Bearer {admin_token}'})
+        assert pending_res.status_code == 200
+        assert len(pending_res.get_json()['files']) == 1
+
+    with patch('routes.admin.ensure_sync_tables'), \
+         patch('routes.admin.fetch_one', return_value={
+             'file_id': 55,
+             'file_url': '/api/sync/files/7_dev_123_stem.wav',
+             'storage_provider': 'local'
+         }), \
+         patch('routes.admin.execute_query', return_value=1):
+        ack_res = client.post('/api/admin/sync/files/55/ack', headers={'Authorization': f'Bearer {admin_token}'})
+        assert ack_res.status_code == 200
+        assert ack_res.get_json()['storage_provider'] == 'admin_local'
+        assert not os.path.exists(staged_file)
