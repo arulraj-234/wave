@@ -14,6 +14,9 @@ import ErrorBoundary from './components/ErrorBoundary';
 import UpdatePrompt from './components/UpdatePrompt';
 import BackgroundPrompt from './components/BackgroundPrompt';
 import ConsentModal from './components/ConsentModal';
+import ProfileSettingsModal from './components/ProfileSettingsModal';
+import { WaveFolderSync, syncAuthContextToNative } from './utils/folderSync';
+import { isNativeAndroid } from './utils/backgroundMode';
 const ProtectedRoute = ({ children, allowedRoles, isAuthenticated }) => {
   const user = JSON.parse(localStorage.getItem('user') || '{}');
   if (!isAuthenticated) return <Navigate to="/login" replace />;
@@ -84,6 +87,7 @@ function App() {
   const [isInitializing, setIsInitializing] = useState(true);
   const [isWaking, setIsWaking] = useState(false);
   const [isOffline, setIsOffline] = useState(!navigator.onLine);
+  const [syncLogModalOpen, setSyncLogModalOpen] = useState(false);
 
   // Initialize Native Android Status bar — don't overlay so status bar has its own space
   useEffect(() => {
@@ -171,6 +175,7 @@ function App() {
   // Session heartbeat — periodically keep the Render instance awake
   useEffect(() => {
     if (!isAuthenticated) return;
+    syncAuthContextToNative();
     const interval = setInterval(async () => {
       try {
         await api.get('/api/health');
@@ -178,6 +183,20 @@ function App() {
     }, 600000); // every 10 minutes
     return () => clearInterval(interval);
   }, [isAuthenticated]);
+
+  // Open Studio Sync log when notification is tapped on Android
+  useEffect(() => {
+    if (!isNativeAndroid()) return;
+    let handle = null;
+    WaveFolderSync.addListener('openSyncLog', () => {
+      setSyncLogModalOpen(true);
+    }).then((h) => {
+      handle = h;
+    }).catch(() => {});
+    return () => {
+      if (handle?.remove) handle.remove();
+    };
+  }, []);
 
   if (isInitializing) {
     return (
@@ -203,6 +222,13 @@ function App() {
         <ConsentModal />
         <UpdatePrompt />
         <BackgroundPrompt />
+        <ProfileSettingsModal
+          isOpen={syncLogModalOpen}
+          onClose={() => setSyncLogModalOpen(false)}
+          user={(() => { try { return JSON.parse(localStorage.getItem('user') || '{}'); } catch { return {}; } })()}
+          onUpdate={(u) => localStorage.setItem('user', JSON.stringify(u))}
+          initialTab="sync"
+        />
         <div className="min-h-screen flex flex-col">
           {/* Offline banner */}
           {isOffline && (

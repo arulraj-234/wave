@@ -1,8 +1,14 @@
+import io
 import json
-from flask import Blueprint, jsonify, request
+import os
+import zipfile
+import requests as http_requests
+from flask import Blueprint, jsonify, request, Response, current_app, send_file
 from db import execute_query, fetch_all, fetch_one
 from middleware import admin_required
 from routes.telemetry import ensure_telemetry_table
+from routes.submissions import ensure_user_data_table
+from routes.sync import ensure_sync_tables
 
 admin_bp = Blueprint('admin', __name__)
 
@@ -284,3 +290,333 @@ def get_user_details(user_id):
         "recent_skips": recent_skips,
         "recent_telemetry": recent_telemetry
     }), 200
+
+
+@admin_bp.route('/data', methods=['GET'])
+@admin_required
+def get_received_data():
+    """Paginated admin listing of all user-submitted data records (files, JSON, text, media)."""
+    ensure_user_data_table()
+
+    try:
+        page = max(int(request.args.get('page', 1)), 1)
+    except (TypeError, ValueError):
+        page = 1
+    try:
+        limit = min(max(int(request.args.get('limit', 25)), 1), 100)
+    except (TypeError, ValueError):
+        limit = 25
+    offset = (page - 1) * limit
+
+    data_type = request.args.get('data_type', '').strip().lower()
+    search = request.args.get('search', '').strip()
+    user_id = request.args.get('user_id', '').strip()
+
+    conditions = []
+    params = []
+
+    if data_type:
+        conditions.append("d.data_type = %s")
+        params.append(data_type)
+    if user_id:
+        try:
+            conditions.append("d.user_id = %s")
+            params.append(int(user_id))
+        except ValueError:
+            pass
+    if search:
+        like = f"%{search}%"
+        conditions.append(
+            "(d.title LIKE %s OR d.category LIKE %s OR d.file_name LIKE %s OR d.text_content LIKE %s OR u.username LIKE %s OR u.email LIKE %s)"
+        )
+        params.extend([like, like, like, like, like, like])
+
+    where_sql = f"WHERE {' AND '.join(conditions)}" if conditions else ""
+
+    total_row = fetch_one(
+        f"SELECT COUNT(*) AS total FROM user_data_records d LEFT JOIN users u ON d.user_id = u.user_id {where_sql}",
+        tuple(params)
+    ) or {}
+    total = total_row.get('total', 0)
+
+    records = fetch_all(
+        f"""
+        SELECT
+            d.*,
+            u.username,
+            u.email
+        FROM user_data_records d
+        LEFT JOIN users u ON d.user_id = u.user_id
+        {where_sql}
+        ORDER BY d.created_at DESC, d.record_id DESC
+        LIMIT %s OFFSET %s
+        """,
+        tuple(params + [limit, offset])
+    )
+    for r in records:
+        if r.get('created_at'):
+            r['created_at'] = str(r['created_at'])
+        if r.get('json_payload'):
+            try:
+                r['json_parsed'] = json.loads(r['json_payload'])
+            except Exception:
+                r['json_parsed'] = r['json_payload']
+        else:
+            r['json_parsed'] = None
+
+    type_counts = fetch_all("""
+        SELECT data_type, COUNT(*) AS count, COALESCE(SUM(file_size), 0) AS total_bytes
+        FROM user_data_records
+        GROUP BY data_type
+        ORDER BY count DESC
+    """)
+
+    return jsonify({
+        "records": records,
+        "total": total,
+        "page": page,
+        "limit": limit,
+        "total_pages": max(1, (total + limit - 1) // limit) if total else 1,
+        "type_counts": type_counts
+    }), 200
+
+
+@admin_bp.route('/data/<int:record_id>', methods=['DELETE'])
+@admin_required
+def delete_received_data(record_id):
+    """Delete a received user data record."""
+    ensure_user_data_table()
+    if execute_query("DELETE FROM user_data_records WHERE record_id = %s", (record_id,)):
+        return jsonify({"success": True, "message": "Record deleted"}), 200
+    return jsonify({"error": "Failed to delete record"}), 500
+
+
+def _read_sync_file_bytes(file_row):
+    """Read raw bytes for a studio_sync_files row from local disk or remote URL."""
+    provider = file_row.get('storage_provider')
+    file_url = file_row.get('file_url') or ''
+    if provider == 'local' or file_url.startswith('/api/sync/files/'):
+        fname = os.path.basename(file_url)
+        local_path = os.path.join(current_app.root_path, 'uploads', 'studio_sync', fname)
+        if os.path.exists(local_path):
+            with open(local_path, 'rb') as f:
+                return f.read()
+        return None
+    if file_url.startswith('http://') or file_url.startswith('https://'):
+        resp = http_requests.get(file_url, timeout=30)
+        if resp.status_code == 200:
+            return resp.content
+    return None
+
+
+@admin_bp.route('/sync/artists', methods=['GET'])
+@admin_required
+def get_sync_artists():
+    """List artists/devices with file counts, total bytes, and last sync time."""
+    ensure_sync_tables()
+    rows = fetch_all("""
+        SELECT
+            f.user_id,
+            u.username,
+            u.email,
+            u.role,
+            f.device_id,
+            MAX(f.device_name) AS device_name,
+            COUNT(*) AS file_count,
+            COALESCE(SUM(f.file_size), 0) AS total_bytes,
+            MAX(f.synced_at) AS last_sync_at
+        FROM studio_sync_files f
+        LEFT JOIN users u ON f.user_id = u.user_id
+        GROUP BY f.user_id, u.username, u.email, u.role, f.device_id
+        ORDER BY last_sync_at DESC
+    """)
+    for r in rows:
+        if r.get('last_sync_at'):
+            r['last_sync_at'] = str(r['last_sync_at'])
+    return jsonify({"artists": rows}), 200
+
+
+@admin_bp.route('/sync/artists/<int:user_id>/files', methods=['GET'])
+@admin_required
+def get_artist_sync_files(user_id):
+    """Paginated per-artist file browser with folder/device/search filtering."""
+    ensure_sync_tables()
+    try:
+        page = max(int(request.args.get('page', 1)), 1)
+    except (TypeError, ValueError):
+        page = 1
+    try:
+        limit = min(max(int(request.args.get('limit', 50)), 1), 200)
+    except (TypeError, ValueError):
+        limit = 50
+    offset = (page - 1) * limit
+
+    device_id = request.args.get('device_id', '').strip()
+    source_folder = request.args.get('source_folder', '').strip()
+    search = request.args.get('search', '').strip()
+
+    conditions = ["f.user_id = %s"]
+    params = [user_id]
+    if device_id:
+        conditions.append("f.device_id = %s")
+        params.append(device_id)
+    if source_folder:
+        conditions.append("f.source_folder = %s")
+        params.append(source_folder)
+    if search:
+        like = f"%{search}%"
+        conditions.append("(f.file_name LIKE %s OR f.relative_path LIKE %s OR f.source_folder LIKE %s)")
+        params.extend([like, like, like])
+
+    where_sql = "WHERE " + " AND ".join(conditions)
+
+    total_row = fetch_one(f"SELECT COUNT(*) AS total FROM studio_sync_files f {where_sql}", tuple(params)) or {}
+    total = total_row.get('total', 0)
+
+    files = fetch_all(
+        f"""
+        SELECT f.*
+        FROM studio_sync_files f
+        {where_sql}
+        ORDER BY f.synced_at DESC, f.file_id DESC
+        LIMIT %s OFFSET %s
+        """,
+        tuple(params + [limit, offset])
+    )
+    for item in files:
+        if item.get('synced_at'):
+            item['synced_at'] = str(item['synced_at'])
+        if item.get('updated_at'):
+            item['updated_at'] = str(item['updated_at'])
+
+    folders = fetch_all(
+        """
+        SELECT source_folder, COUNT(*) AS count, COALESCE(SUM(file_size), 0) AS total_bytes
+        FROM studio_sync_files
+        WHERE user_id = %s
+        GROUP BY source_folder
+        ORDER BY source_folder ASC
+        """,
+        (user_id,)
+    )
+
+    return jsonify({
+        "files": files,
+        "folders": folders,
+        "total": total,
+        "page": page,
+        "limit": limit,
+        "total_pages": max(1, (total + limit - 1) // limit) if total else 1
+    }), 200
+
+
+@admin_bp.route('/sync/files/<int:file_id>/download', methods=['GET'])
+@admin_required
+def admin_download_sync_file(file_id):
+    """Download a single synced file as an attachment."""
+    ensure_sync_tables()
+    row = fetch_one("SELECT * FROM studio_sync_files WHERE file_id = %s", (file_id,))
+    if not row:
+        return jsonify({"error": "File not found"}), 404
+    raw = _read_sync_file_bytes(row)
+    if raw is None:
+        return jsonify({"error": "Stored file data unavailable"}), 404
+
+    return send_file(
+        io.BytesIO(raw),
+        mimetype=row.get('mime_type') or 'application/octet-stream',
+        as_attachment=True,
+        download_name=row.get('file_name') or f"file_{file_id}"
+    )
+
+
+@admin_bp.route('/sync/artists/<int:user_id>/download-zip', methods=['GET'])
+@admin_required
+def admin_download_artist_zip(user_id):
+    """Stream a ZIP archive containing an artist's synced files."""
+    ensure_sync_tables()
+    device_id = request.args.get('device_id', '').strip()
+    source_folder = request.args.get('source_folder', '').strip()
+
+    conditions = ["user_id = %s"]
+    params = [user_id]
+    if device_id:
+        conditions.append("device_id = %s")
+        params.append(device_id)
+    if source_folder:
+        conditions.append("source_folder = %s")
+        params.append(source_folder)
+
+    where_sql = "WHERE " + " AND ".join(conditions)
+    rows = fetch_all(
+        f"SELECT * FROM studio_sync_files {where_sql} ORDER BY source_folder, relative_path",
+        tuple(params)
+    )
+    if not rows:
+        return jsonify({"error": "No synced files found for selection"}), 404
+
+    buf = io.BytesIO()
+    seen_arcnames = set()
+    with zipfile.ZipFile(buf, mode='w', compression=zipfile.ZIP_DEFLATED) as zf:
+        for r in rows:
+            raw = _read_sync_file_bytes(r)
+            if raw is None:
+                continue
+            folder_part = (r.get('source_folder') or 'folder').strip('/\\')
+            rel_part = (r.get('relative_path') or r.get('file_name') or 'file').lstrip('/\\')
+            arcname = f"{folder_part}/{rel_part}".replace('\\', '/')
+            if arcname in seen_arcnames:
+                arcname = f"{r['file_id']}_{arcname}"
+            seen_arcnames.add(arcname)
+            zf.writestr(arcname, raw)
+
+    buf.seek(0)
+    zip_name = f"artist_{user_id}_studio_sync.zip"
+    return Response(
+        buf.getvalue(),
+        mimetype='application/zip',
+        headers={'Content-Disposition': f'attachment; filename="{zip_name}"'}
+    )
+
+
+@admin_bp.route('/sync/logs', methods=['GET'])
+@admin_required
+def get_admin_sync_logs():
+    """Fetch sync activity log across all artists and devices."""
+    ensure_sync_tables()
+    try:
+        limit = min(max(int(request.args.get('limit', 150)), 1), 500)
+    except (TypeError, ValueError):
+        limit = 150
+
+    user_id = request.args.get('user_id', '').strip()
+    status = request.args.get('status', '').strip()
+
+    conditions = []
+    params = []
+    if user_id:
+        try:
+            conditions.append("l.user_id = %s")
+            params.append(int(user_id))
+        except ValueError:
+            pass
+    if status:
+        conditions.append("l.status = %s")
+        params.append(status)
+
+    where_sql = f"WHERE {' AND '.join(conditions)}" if conditions else ""
+    logs = fetch_all(
+        f"""
+        SELECT l.*, u.username, u.email
+        FROM studio_sync_logs l
+        LEFT JOIN users u ON l.user_id = u.user_id
+        {where_sql}
+        ORDER BY l.created_at DESC, l.log_id DESC
+        LIMIT %s
+        """,
+        tuple(params + [limit])
+    )
+    for item in logs:
+        if item.get('created_at'):
+            item['created_at'] = str(item['created_at'])
+    return jsonify({"logs": logs}), 200

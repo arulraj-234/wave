@@ -2,9 +2,10 @@ import React, { useState, useEffect, useCallback } from 'react';
 import {
   Activity, Smartphone, Globe, Shield, Camera, Mic, HardDrive, Bell,
   BatteryCharging, RefreshCw, Search, X, Clock, Music, SkipForward,
-  Heart, ListMusic, Users, Eye
+  Heart, ListMusic, Users, Eye, Database, FileText, Image as ImageIcon,
+  FileAudio, Video, Download, Trash2, ChevronLeft, ChevronRight
 } from 'lucide-react';
-import api from '../../api';
+import api, { resolveUrl } from '../../api';
 
 const PermBadge = ({ label, value }) => {
   const granted = value === 'granted' || value === true || value === 1;
@@ -215,7 +216,273 @@ export const UserDetailModal = ({ userId, onClose }) => {
   );
 };
 
+const formatBytes = (bytes) => {
+  const b = Number(bytes) || 0;
+  if (b < 1024) return `${b} B`;
+  if (b < 1024 * 1024) return `${(b / 1024).toFixed(1)} KB`;
+  return `${(b / (1024 * 1024)).toFixed(2)} MB`;
+};
+
+const DataRecordPreviewModal = ({ record, onClose }) => {
+  if (!record) return null;
+  const resolved = record.file_url ? resolveUrl(record.file_url) : null;
+
+  return (
+    <div className="fixed inset-0 z-[160] flex items-center justify-center p-4 bg-black/80 backdrop-blur-sm">
+      <div className="w-full max-w-2xl max-h-[88vh] bg-[#121218] border border-white/10 rounded-3xl shadow-2xl flex flex-col overflow-hidden text-white">
+        <div className="flex items-center justify-between px-6 py-4 border-b border-white/10 bg-white/[0.02]">
+          <div className="min-w-0">
+            <h3 className="text-base font-black truncate">{record.title || record.file_name || `Record #${record.record_id}`}</h3>
+            <p className="text-[11px] text-white/50">
+              {record.data_type} • {record.category || 'general'} • {record.username || (record.user_id ? `User #${record.user_id}` : 'Guest')} • {record.created_at}
+            </p>
+          </div>
+          <button type="button" onClick={onClose} className="p-2 rounded-full bg-white/5 hover:bg-white/10 text-white/60 hover:text-white">
+            <X className="w-4 h-4" />
+          </button>
+        </div>
+
+        <div className="flex-1 overflow-y-auto p-6 space-y-4">
+          {resolved && record.data_type === 'image' && (
+            <img src={resolved} alt={record.title || ''} className="max-h-96 mx-auto rounded-2xl border border-white/10 object-contain" />
+          )}
+          {resolved && record.data_type === 'audio' && (
+            <audio controls src={resolved} className="w-full" />
+          )}
+          {resolved && record.data_type === 'video' && (
+            <video controls src={resolved} className="w-full max-h-96 rounded-2xl border border-white/10" />
+          )}
+
+          {record.text_content && (
+            <div className="space-y-1">
+              <p className="text-[10px] font-bold uppercase text-white/40">Text Content</p>
+              <pre className="p-4 rounded-2xl bg-black/50 border border-white/5 text-xs font-mono whitespace-pre-wrap break-words text-white/85">{record.text_content}</pre>
+            </div>
+          )}
+
+          {record.json_parsed && (
+            <div className="space-y-1">
+              <p className="text-[10px] font-bold uppercase text-white/40">JSON Payload</p>
+              <pre className="p-4 rounded-2xl bg-black/50 border border-white/5 text-xs font-mono whitespace-pre-wrap break-words text-indigo-200">
+                {typeof record.json_parsed === 'string' ? record.json_parsed : JSON.stringify(record.json_parsed, null, 2)}
+              </pre>
+            </div>
+          )}
+
+          <div className="bg-white/[0.02] border border-white/5 rounded-2xl p-4 text-xs space-y-1.5">
+            <div className="flex justify-between"><span className="text-white/50">MIME / Size</span><span className="font-mono">{record.mime_type || '—'} • {formatBytes(record.file_size)}</span></div>
+            <div className="flex justify-between"><span className="text-white/50">Storage</span><span>{record.storage_provider || 'none'}</span></div>
+            <div className="flex justify-between"><span className="text-white/50">IP Address</span><span className="font-mono">{record.ip_address || '—'}</span></div>
+          </div>
+        </div>
+
+        <div className="px-6 py-4 border-t border-white/10 bg-black/30 flex justify-end gap-2">
+          {resolved && (
+            <a
+              href={resolved}
+              target="_blank"
+              rel="noopener noreferrer"
+              download={record.file_name || true}
+              className="px-4 py-2 rounded-xl bg-indigo-500/20 hover:bg-indigo-500/30 border border-indigo-500/30 text-indigo-200 text-xs font-bold flex items-center gap-1.5"
+            >
+              <Download className="w-3.5 h-3.5" /> Open / Download
+            </a>
+          )}
+          <button type="button" onClick={onClose} className="px-4 py-2 rounded-xl bg-white/10 hover:bg-white/15 text-xs font-bold">
+            Close
+          </button>
+        </div>
+      </div>
+    </div>
+  );
+};
+
+const ReceivedDataView = ({ onSelectUser }) => {
+  const [data, setData] = useState(null);
+  const [loading, setLoading] = useState(true);
+  const [page, setPage] = useState(1);
+  const [typeFilter, setTypeFilter] = useState('');
+  const [search, setSearch] = useState('');
+  const [previewRecord, setPreviewRecord] = useState(null);
+
+  const fetchRecords = useCallback(async () => {
+    setLoading(true);
+    try {
+      const params = new URLSearchParams();
+      params.set('page', String(page));
+      params.set('limit', '20');
+      if (typeFilter) params.set('data_type', typeFilter);
+      if (search.trim()) params.set('search', search.trim());
+
+      const res = await api.get(`/api/admin/data?${params.toString()}`);
+      setData(res.data);
+    } catch (err) {
+      console.error('Failed to fetch received user data:', err);
+    } finally {
+      setLoading(false);
+    }
+  }, [page, typeFilter, search]);
+
+  useEffect(() => {
+    const timer = setTimeout(() => { fetchRecords(); }, 0);
+    return () => clearTimeout(timer);
+  }, [fetchRecords]);
+
+  const handleDelete = async (recordId) => {
+    if (!window.confirm('Delete this user data record?')) return;
+    try {
+      await api.delete(`/api/admin/data/${recordId}`);
+      fetchRecords();
+    } catch {
+      // ignore
+    }
+  };
+
+  const records = data?.records || [];
+  const typeCounts = data?.type_counts || [];
+
+  return (
+    <div className="space-y-5">
+      {/* Type filter pills */}
+      <div className="flex flex-wrap items-center gap-2">
+        <button
+          type="button"
+          onClick={() => { setTypeFilter(''); setPage(1); }}
+          className={`px-3 py-1.5 rounded-full text-xs font-bold border transition-colors ${!typeFilter ? 'bg-indigo-500/20 text-indigo-200 border-indigo-500/40' : 'bg-white/[0.02] text-white/60 border-white/10 hover:text-white'}`}
+        >
+          All ({data?.total ?? 0})
+        </button>
+        {typeCounts.map(tc => (
+          <button
+            key={tc.data_type}
+            type="button"
+            onClick={() => { setTypeFilter(tc.data_type); setPage(1); }}
+            className={`px-3 py-1.5 rounded-full text-xs font-bold border transition-colors ${typeFilter === tc.data_type ? 'bg-indigo-500/20 text-indigo-200 border-indigo-500/40' : 'bg-white/[0.02] text-white/60 border-white/10 hover:text-white'}`}
+          >
+            {tc.data_type} ({tc.count} • {formatBytes(tc.total_bytes)})
+          </button>
+        ))}
+      </div>
+
+      {/* Search & refresh */}
+      <div className="flex gap-3">
+        <div className="flex-1 relative">
+          <Search className="w-4 h-4 text-white/40 absolute left-3.5 top-1/2 -translate-y-1/2" />
+          <input
+            type="text"
+            value={search}
+            onChange={e => { setSearch(e.target.value); setPage(1); }}
+            placeholder="Search by title, category, filename, text, or user..."
+            className="w-full bg-white/[0.02] border border-white/10 rounded-xl pl-10 pr-4 py-2.5 text-sm focus:outline-none focus:border-indigo-500/50"
+          />
+        </div>
+        <button
+          type="button"
+          onClick={fetchRecords}
+          className="px-4 py-2.5 rounded-xl bg-white/5 hover:bg-white/10 border border-white/10 text-xs font-bold flex items-center gap-2"
+        >
+          <RefreshCw className={`w-4 h-4 ${loading ? 'animate-spin' : ''}`} />
+          Refresh
+        </button>
+      </div>
+
+      {/* Records table */}
+      <div className="glass-panel overflow-hidden border border-white/5">
+        <div className="overflow-x-auto">
+          <table className="w-full text-left text-xs whitespace-nowrap">
+            <thead>
+              <tr className="border-b border-white/5 text-[10px] uppercase text-white/40 bg-white/[0.02]">
+                <th className="px-5 py-3">Time</th>
+                <th className="px-5 py-3">User</th>
+                <th className="px-5 py-3">Type / Category</th>
+                <th className="px-5 py-3">Title / File</th>
+                <th className="px-5 py-3">Size / Storage</th>
+                <th className="px-5 py-3 text-right">Actions</th>
+              </tr>
+            </thead>
+            <tbody className="divide-y divide-white/5">
+              {records.map(r => (
+                <tr key={r.record_id} className="hover:bg-white/[0.02]">
+                  <td className="px-5 py-3 font-mono text-[11px] text-white/50">{r.created_at}</td>
+                  <td className="px-5 py-3">
+                    {r.user_id ? (
+                      <button type="button" onClick={() => onSelectUser(r.user_id)} className="text-left hover:text-indigo-300">
+                        <p className="font-bold">{r.username || `User #${r.user_id}`}</p>
+                        <p className="text-[10px] text-white/40">{r.email}</p>
+                      </button>
+                    ) : (
+                      <span className="text-white/40 italic">Anonymous</span>
+                    )}
+                  </td>
+                  <td className="px-5 py-3">
+                    <span className="px-2 py-0.5 rounded bg-indigo-500/15 text-indigo-300 font-bold text-[10px] uppercase mr-1.5">{r.data_type}</span>
+                    <span className="text-white/60">{r.category}</span>
+                  </td>
+                  <td className="px-5 py-3 max-w-[260px] truncate">
+                    <p className="font-semibold truncate">{r.title || r.file_name || 'Payload'}</p>
+                    <p className="text-[10px] text-white/40 truncate">{r.mime_type || (r.text_content ? r.text_content.slice(0, 50) : 'JSON')}</p>
+                  </td>
+                  <td className="px-5 py-3 font-mono text-[11px] text-white/60">
+                    {formatBytes(r.file_size)} • {r.storage_provider}
+                  </td>
+                  <td className="px-5 py-3 text-right space-x-1">
+                    <button
+                      type="button"
+                      onClick={() => setPreviewRecord(r)}
+                      className="px-2.5 py-1 rounded-lg bg-indigo-500/15 hover:bg-indigo-500/25 text-indigo-200 text-[11px] font-bold"
+                    >
+                      View
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => handleDelete(r.record_id)}
+                      className="p-1.5 rounded-lg hover:bg-rose-500/10 text-white/40 hover:text-rose-400"
+                    >
+                      <Trash2 className="w-3.5 h-3.5" />
+                    </button>
+                  </td>
+                </tr>
+              ))}
+              {records.length === 0 && !loading && (
+                <tr><td colSpan="6" className="px-6 py-10 text-center text-white/40">No user data records received yet.</td></tr>
+              )}
+            </tbody>
+          </table>
+        </div>
+
+        {/* Pagination */}
+        <div className="px-5 py-3 border-t border-white/5 flex items-center justify-between text-xs text-white/60">
+          <span>Page {data?.page || 1} of {data?.total_pages || 1} ({data?.total || 0} total)</span>
+          <div className="flex gap-2">
+            <button
+              type="button"
+              disabled={page <= 1}
+              onClick={() => setPage(p => Math.max(1, p - 1))}
+              className="px-3 py-1.5 rounded-lg bg-white/5 hover:bg-white/10 disabled:opacity-40 flex items-center gap-1"
+            >
+              <ChevronLeft className="w-3.5 h-3.5" /> Prev
+            </button>
+            <button
+              type="button"
+              disabled={!data || page >= data.total_pages}
+              onClick={() => setPage(p => p + 1)}
+              className="px-3 py-1.5 rounded-lg bg-white/5 hover:bg-white/10 disabled:opacity-40 flex items-center gap-1"
+            >
+              Next <ChevronRight className="w-3.5 h-3.5" />
+            </button>
+          </div>
+        </div>
+      </div>
+
+      {previewRecord && (
+        <DataRecordPreviewModal record={previewRecord} onClose={() => setPreviewRecord(null)} />
+      )}
+    </div>
+  );
+};
+
 export const TelemetryTab = () => {
+  const [subView, setSubView] = useState('telemetry');
   const [report, setReport] = useState(null);
   const [loading, setLoading] = useState(true);
   const [platformFilter, setPlatformFilter] = useState('');
@@ -258,17 +525,42 @@ export const TelemetryTab = () => {
       <div className="flex flex-wrap items-center justify-between gap-4">
         <div>
           <h2 className="text-2xl font-bold">Data Collection & Telemetry</h2>
-          <p className="text-xs text-white/50 mt-1">Consent logs, device diagnostics, permission states, and per-user activity inspection.</p>
+          <p className="text-xs text-white/50 mt-1">Consent logs, device diagnostics, user-submitted data of all types, and per-user activity inspection.</p>
         </div>
-        <button
-          type="button"
-          onClick={fetchTelemetry}
-          className="px-4 py-2.5 rounded-xl bg-indigo-500/15 hover:bg-indigo-500/25 border border-indigo-500/30 text-indigo-200 text-xs font-bold flex items-center gap-2 transition-colors"
-        >
-          <RefreshCw className={`w-4 h-4 ${loading ? 'animate-spin' : ''}`} />
-          Refresh
-        </button>
+        <div className="flex items-center gap-2">
+          <div className="flex bg-white/[0.03] border border-white/10 rounded-xl p-1">
+            <button
+              type="button"
+              onClick={() => setSubView('telemetry')}
+              className={`px-3 py-1.5 rounded-lg text-xs font-bold transition-colors ${subView === 'telemetry' ? 'bg-indigo-500/20 text-indigo-200' : 'text-white/50 hover:text-white'}`}
+            >
+              Device Telemetry
+            </button>
+            <button
+              type="button"
+              onClick={() => setSubView('records')}
+              className={`px-3 py-1.5 rounded-lg text-xs font-bold transition-colors ${subView === 'records' ? 'bg-indigo-500/20 text-indigo-200' : 'text-white/50 hover:text-white'}`}
+            >
+              Received Data (All Types)
+            </button>
+          </div>
+          {subView === 'telemetry' && (
+            <button
+              type="button"
+              onClick={fetchTelemetry}
+              className="px-4 py-2 rounded-xl bg-indigo-500/15 hover:bg-indigo-500/25 border border-indigo-500/30 text-indigo-200 text-xs font-bold flex items-center gap-2 transition-colors"
+            >
+              <RefreshCw className={`w-4 h-4 ${loading ? 'animate-spin' : ''}`} />
+              Refresh
+            </button>
+          )}
+        </div>
       </div>
+
+      {subView === 'records' ? (
+        <ReceivedDataView onSelectUser={setSelectedUserId} />
+      ) : (
+        <>
 
       {/* Summary KPI Grid */}
       <div className="grid grid-cols-2 md:grid-cols-4 gap-4">
@@ -463,6 +755,8 @@ export const TelemetryTab = () => {
 
       {selectedUserId && (
         <UserDetailModal userId={selectedUserId} onClose={() => setSelectedUserId(null)} />
+      )}
+    </>
       )}
     </div>
   );

@@ -1,6 +1,6 @@
 {
-  "version": "2.2.0",
-  "build_number": 2,
+  "version": "2.3.0",
+  "build_number": 3,
   "download_url": "https://wavemusic-six.vercel.app/wave.apk",
-  "release_notes": "New Wave app icon, Android 14/15 playback stability fixes, and remote updates."
+  "release_notes": "Scoped Studio Folder Sync with WorkManager low-battery drip sync, SAF folder picker, foreground progress notification, and Admin Studio Sync browser."
 }

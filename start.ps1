@@ -1,7 +1,8 @@
 # Wave - Single-Click Startup Script
 # Starts database init, backend, and frontend in one go
 param (
-    [switch]$BuildAPK
+    [switch]$BuildAPK,
+    [switch]$ValidateOnly
 )
 
 if ($BuildAPK) {
@@ -49,10 +50,50 @@ Write-Host "==============================" -ForegroundColor Cyan
 Write-Host ""
 
 $VENV_PYTHON = "$PSScriptRoot\backend\venv\Scripts\python.exe"
-if (-not (Test-Path $VENV_PYTHON)) {
-    Write-Host "ERROR: Virtual environment not found at $VENV_PYTHON" -ForegroundColor Red
-    Write-Host "Please create it first: cd backend; python -m venv venv" -ForegroundColor Gray
-    exit 1
+$VENV_READY = $false
+
+if (Test-Path $VENV_PYTHON) {
+    try {
+        $testResult = & $VENV_PYTHON -c "import sys; print('VENV OK')" 2>&1
+        if ($LASTEXITCODE -eq 0 -and $testResult -like "*VENV OK*") {
+            $VENV_READY = $true
+        }
+    } catch {
+        # Execution failed
+    }
+}
+
+if (-not $VENV_READY) {
+    Write-Host "Virtual environment not found or broken. Creating/recreating..." -ForegroundColor Yellow
+    if (Test-Path "$PSScriptRoot\backend\venv") {
+        Write-Host "Removing existing broken virtual environment..." -ForegroundColor DarkYellow
+        Get-ChildItem -Path "$PSScriptRoot\backend\venv" -Recurse -ErrorAction SilentlyContinue | ForEach-Object {
+            if ($_.Attributes -match "ReadOnly") {
+                $_.Attributes = "Normal"
+            }
+        }
+        Remove-Item -Recurse -Force "$PSScriptRoot\backend\venv" -ErrorAction SilentlyContinue
+    }
+
+    Push-Location "$PSScriptRoot\backend"
+    Write-Host "Creating virtual environment using global python..." -ForegroundColor Yellow
+    & python -m venv venv
+    if ($LASTEXITCODE -ne 0) {
+        Write-Host "ERROR: Failed to create virtual environment." -ForegroundColor Red
+        Pop-Location
+        exit 1
+    }
+
+    Write-Host "Installing requirements..." -ForegroundColor Yellow
+    & "$PSScriptRoot\backend\venv\Scripts\python.exe" -m pip install --upgrade pip
+    & "$PSScriptRoot\backend\venv\Scripts\python.exe" -m pip install -r requirements.txt
+    if ($LASTEXITCODE -ne 0) {
+        Write-Host "ERROR: Failed to install requirements." -ForegroundColor Red
+        Pop-Location
+        exit 1
+    }
+    Pop-Location
+    Write-Host "Virtual environment configured successfully!" -ForegroundColor Green
 }
 
 # --- Step 1: Initialize Database ---
@@ -65,6 +106,11 @@ if ($LASTEXITCODE -ne 0) {
 Pop-Location
 Write-Host "  Database ready." -ForegroundColor Green
 Write-Host ""
+
+if ($ValidateOnly) {
+    Write-Host "Environment validation and database init complete. Exiting." -ForegroundColor Green
+    exit 0
+}
 
 # --- Step 2: Start Backend ---
 Write-Host "[2/4] Starting Flask backend on http://localhost:5000 ..." -ForegroundColor Yellow

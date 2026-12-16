@@ -80,8 +80,8 @@ const TermsModal = ({ isOpen, onClose }) => {
                   <div className="bg-white/[0.03] border border-white/5 rounded-xl p-3 flex items-start gap-3">
                     <HardDrive className="w-4 h-4 text-brand-primary shrink-0 mt-0.5" />
                     <div>
-                      <p className="font-bold text-white">Storage & Media</p>
-                      <p className="text-brand-muted">Used when you pick images/audio files or save app updates/downloads. Wave does not scan or upload private folders automatically.</p>
+                      <p className="font-bold text-white">Storage &amp; Scoped Studio Folder Sync</p>
+                      <p className="text-brand-muted">Used when you pick images/audio files, save app updates/downloads, or explicitly enable Studio Folder Sync. Studio Folder Sync uses Android&apos;s Storage Access Framework so only folders you individually select are synced on your chosen schedule, always accompanied by a visible foreground notification. Wave never scans unselected folders or private app data.</p>
                     </div>
                   </div>
                 </div>

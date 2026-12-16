@@ -7,6 +7,7 @@ import WaveLogo from '../components/Logo';
 import Plasma from '../components/Plasma';
 import { useToast } from '../context/ToastContext';
 import { trackTelemetry } from '../utils/telemetry';
+import { syncAuthContextToNative } from '../utils/folderSync';
 
 const Login = ({ setAuth }) => {
   const [loginId, setLoginId] = useState('');
@@ -39,6 +40,7 @@ const Login = ({ setAuth }) => {
 
       setAuth(true);
       trackTelemetry('login', { role });
+      syncAuthContextToNative();
 
       if (role === 'admin') navigate('/admin', { replace: true });
       else if (role === 'artist') navigate('/artist', { replace: true });

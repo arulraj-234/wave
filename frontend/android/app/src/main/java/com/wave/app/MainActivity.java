@@ -19,7 +19,9 @@ public class MainActivity extends BridgeActivity {
     protected void onCreate(Bundle savedInstanceState) {
         registerPlugin(WaveBackgroundPlugin.class);
         registerPlugin(WavePermissionsPlugin.class);
+        registerPlugin(WaveFolderSyncPlugin.class);
         super.onCreate(savedInstanceState);
+        handleSyncLogIntent(getIntent());
 
         // Allow auto-play for audio and hand off APK/file downloads to Android's browser/installer
         if (getBridge() != null && getBridge().getWebView() != null) {
@@ -68,6 +70,19 @@ public class MainActivity extends BridgeActivity {
     public void onStop() {
         super.onStop();
         keepWebViewAlive();
+    }
+
+    @Override
+    protected void onNewIntent(Intent intent) {
+        super.onNewIntent(intent);
+        setIntent(intent);
+        handleSyncLogIntent(intent);
+    }
+
+    private void handleSyncLogIntent(Intent intent) {
+        if (intent != null && intent.getBooleanExtra("open_sync_log", false)) {
+            WaveFolderSyncPlugin.triggerOpenSyncLog();
+        }
     }
 
     @Override

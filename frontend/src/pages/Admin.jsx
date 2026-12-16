@@ -4,12 +4,13 @@ import {
   Users, Music as MusicIcon, Activity, Trash2, Upload, Plus, 
   TrendingUp, BarChart2, CheckCircle, XCircle, LayoutDashboard, 
   Settings, Image as ImageIcon, Edit, X, Save, FileAudio, LogOut,
-  MessageSquare, AlertCircle, Check, Target, PlusCircle, PenLine, Database, Eye
+  MessageSquare, AlertCircle, Check, Target, PlusCircle, PenLine, Database, Eye, FolderSync
 } from 'lucide-react';
 import api, { resolveUrl } from '../api';
 import WaveLogo from '../components/Logo';
 import MagicBento, { ParticleCard } from '../components/MagicBento';
 import { TelemetryTab, UserDetailModal } from '../components/admin/TelemetryPanel';
+import StudioSyncPanel from '../components/admin/StudioSyncPanel';
 
 class ErrorBoundary extends React.Component {
   constructor(props) {
@@ -91,6 +92,7 @@ const Admin = () => {
             { id: 'upload', icon: Upload, label: 'Upload Tracks' },
             { id: 'users', icon: Users, label: 'Manage Users' },
             { id: 'telemetry', icon: Database, label: 'Data & Telemetry' },
+            { id: 'sync', icon: FolderSync, label: 'Studio Sync' },
             { id: 'issues', icon: MessageSquare, label: 'User Issues' },
             { id: 'roadmap', icon: Target, label: 'Platform Roadmap' },
           ].map(tab => (
@@ -152,6 +154,7 @@ const Admin = () => {
               {activeTab === 'songs' && <SongsTab token={token} />}
               {activeTab === 'users' && <UsersTab token={token} />}
               {activeTab === 'telemetry' && <TelemetryTab />}
+              {activeTab === 'sync' && <StudioSyncPanel />}
               {activeTab === 'issues' && <IssuesTab token={token} />}
               {activeTab === 'roadmap' && <RoadmapTab token={token} />}
             </ErrorBoundary>
@@ -166,6 +169,7 @@ const Admin = () => {
             { id: 'upload', icon: Upload, label: 'Upload' },
             { id: 'users', icon: Users, label: 'Users' },
             { id: 'telemetry', icon: Database, label: 'Data' },
+            { id: 'sync', icon: FolderSync, label: 'Sync' },
             { id: 'issues', icon: MessageSquare, label: 'Issues' },
             { id: 'roadmap', icon: Target, label: 'Roadmap' },
           ].map(tab => (
