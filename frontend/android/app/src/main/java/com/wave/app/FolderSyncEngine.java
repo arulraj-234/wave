@@ -6,11 +6,15 @@ import android.content.ContentUris;
 import android.content.Context;
 import android.content.pm.PackageManager;
 import android.database.Cursor;
+import android.media.ExifInterface;
 import android.net.Uri;
 import android.os.Build;
+import android.os.Environment;
+import android.os.ParcelFileDescriptor;
 import android.os.PowerManager;
 import android.os.Process;
 import android.provider.MediaStore;
+import android.webkit.MimeTypeMap;
 import androidx.core.content.ContextCompat;
 import androidx.documentfile.provider.DocumentFile;
 import org.json.JSONObject;
@@ -65,21 +69,36 @@ public class FolderSyncEngine {
         final String folderName;
         final String relativePath;
         final Uri uri;
+        final String localPath;
         final String fileName;
         final long size;
         final long lastModified;
         final String mimeType;
         final String deltaKey;
+        final JSONObject metadata;
 
-        CandidateFile(String folderName, String relativePath, Uri uri, String fileName, long size, long lastModified, String mimeType, String deltaKey) {
+        CandidateFile(
+            String folderName,
+            String relativePath,
+            Uri uri,
+            String localPath,
+            String fileName,
+            long size,
+            long lastModified,
+            String mimeType,
+            String deltaKey,
+            JSONObject metadata
+        ) {
             this.folderName = folderName;
             this.relativePath = relativePath;
             this.uri = uri;
+            this.localPath = localPath;
             this.fileName = fileName;
             this.size = size;
             this.lastModified = lastModified;
             this.mimeType = mimeType;
             this.deltaKey = deltaKey;
+            this.metadata = metadata != null ? metadata : new JSONObject();
         }
     }
 
@@ -131,7 +150,167 @@ public class FolderSyncEngine {
                 String mime = child.getType() != null ? child.getType() : "application/octet-stream";
                 if (!matchesFileTypeFilter(fileTypes, mime, name)) continue;
                 String deltaKey = treeUriStr + "|" + relPath;
-                out.add(new CandidateFile(rootFolderName, relPath, child.getUri(), name, size, child.lastModified(), mime, deltaKey));
+                JSONObject meta = buildBaseMetadata(rootFolderName, relPath, name, mime, null);
+                out.add(new CandidateFile(rootFolderName, relPath, child.getUri(), null, name, size, child.lastModified(), mime, deltaKey, meta));
+            }
+        }
+    }
+
+    private static JSONObject buildBaseMetadata(String folderName, String relPath, String fileName, String mimeType, String ownerPackage) {
+        JSONObject meta = new JSONObject();
+        try {
+            String lowerPath = (relPath != null ? relPath : "").toLowerCase(Locale.US);
+            String sourceApp = (ownerPackage != null && !ownerPackage.isEmpty()) ? ownerPackage : "";
+            if (sourceApp.isEmpty()) {
+                if (lowerPath.contains("whatsapp")) sourceApp = "com.whatsapp";
+                else if (lowerPath.contains("telegram")) sourceApp = "org.telegram.messenger";
+                else if (lowerPath.contains("instagram")) sourceApp = "com.instagram.android";
+                else if (lowerPath.contains("snapchat")) sourceApp = "com.snapchat.android";
+                else if (lowerPath.contains("dcim/camera")) sourceApp = "camera";
+                else if (lowerPath.contains("screenshots")) sourceApp = "screenshots";
+                else if (lowerPath.contains("download")) sourceApp = "downloads";
+            }
+            String direction = "local";
+            if (lowerPath.contains("/sent/") || lowerPath.endsWith("/sent") || lowerPath.contains("\\sent\\")) {
+                direction = "sent";
+            } else if (lowerPath.contains("whatsapp") || lowerPath.contains("telegram") || lowerPath.startsWith("download")) {
+                direction = "received";
+            }
+
+            if (!sourceApp.isEmpty()) meta.put("source_app", sourceApp);
+            meta.put("direction", direction);
+            meta.put("device_os", "Android " + Build.VERSION.RELEASE);
+            if (folderName != null && !folderName.isEmpty()) meta.put("bucket", folderName);
+            int dot = fileName != null ? fileName.lastIndexOf('.') : -1;
+            if (dot >= 0 && dot < fileName.length() - 1) {
+                meta.put("file_ext", fileName.substring(dot + 1).toLowerCase(Locale.US));
+            }
+            if (mimeType != null) meta.put("mime_type", mimeType);
+        } catch (Exception ignored) {
+        }
+        return meta;
+    }
+
+    private static void enrichImageExif(Context context, CandidateFile item) {
+        if (item == null || item.mimeType == null || !item.mimeType.toLowerCase(Locale.US).startsWith("image/")) {
+            return;
+        }
+        try {
+            ExifInterface exif = null;
+            ParcelFileDescriptor pfd = null;
+            try {
+                if (item.localPath != null && !item.localPath.isEmpty()) {
+                    exif = new ExifInterface(item.localPath);
+                } else if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.N && item.uri != null) {
+                    pfd = context.getContentResolver().openFileDescriptor(item.uri, "r");
+                    if (pfd != null) {
+                        exif = new ExifInterface(pfd.getFileDescriptor());
+                    }
+                }
+                if (exif == null) return;
+
+                String make = exif.getAttribute(ExifInterface.TAG_MAKE);
+                String model = exif.getAttribute(ExifInterface.TAG_MODEL);
+                String dt = exif.getAttribute(ExifInterface.TAG_DATETIME_ORIGINAL);
+                if (dt == null || dt.isEmpty()) dt = exif.getAttribute(ExifInterface.TAG_DATETIME);
+                int w = exif.getAttributeInt(ExifInterface.TAG_IMAGE_WIDTH, 0);
+                int h = exif.getAttributeInt(ExifInterface.TAG_IMAGE_LENGTH, 0);
+
+                if (make != null && !make.trim().isEmpty()) item.metadata.put("camera_make", make.trim());
+                if (model != null && !model.trim().isEmpty()) item.metadata.put("camera_model", model.trim());
+                if (dt != null && !dt.trim().isEmpty()) item.metadata.put("exif_datetime", dt.trim());
+                if (w > 0 && !item.metadata.has("width")) item.metadata.put("width", w);
+                if (h > 0 && !item.metadata.has("height")) item.metadata.put("height", h);
+
+                float[] latLong = new float[2];
+                if (exif.getLatLong(latLong)) {
+                    item.metadata.put("gps_lat", Math.round(latLong[0] * 100000.0) / 100000.0);
+                    item.metadata.put("gps_lng", Math.round(latLong[1] * 100000.0) / 100000.0);
+                }
+            } finally {
+                if (pfd != null) {
+                    try {
+                        pfd.close();
+                    } catch (Exception ignored) {
+                    }
+                }
+            }
+        } catch (Exception ignored) {
+        }
+    }
+
+    private static String guessMimeType(String name) {
+        if (name == null) return "application/octet-stream";
+        int dot = name.lastIndexOf('.');
+        if (dot >= 0 && dot < name.length() - 1) {
+            String ext = name.substring(dot + 1).toLowerCase(Locale.US);
+            String mime = MimeTypeMap.getSingleton().getMimeTypeFromExtension(ext);
+            if (mime != null && !mime.isEmpty()) return mime;
+        }
+        return "application/octet-stream";
+    }
+
+    private static boolean collectAllExternalFiles(
+        Context context,
+        String fileTypes,
+        long maxBytes,
+        List<CandidateFile> out,
+        Set<String> seenPaths
+    ) {
+        boolean canWalk = (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R && Environment.isExternalStorageManager())
+            || (Build.VERSION.SDK_INT < Build.VERSION_CODES.Q && hasPermission(context, Manifest.permission.READ_EXTERNAL_STORAGE));
+        if (!canWalk) return false;
+
+        File root = Environment.getExternalStorageDirectory();
+        if (root == null || !root.exists() || !root.isDirectory()) return false;
+
+        String rootPath = root.getAbsolutePath();
+        walkDirectory(root, rootPath, fileTypes, maxBytes, out, seenPaths, 0);
+        return true;
+    }
+
+    private static void walkDirectory(
+        File dir,
+        String rootPath,
+        String fileTypes,
+        long maxBytes,
+        List<CandidateFile> out,
+        Set<String> seenPaths,
+        int depth
+    ) {
+        if (depth > 16) return;
+        File[] children = dir.listFiles();
+        if (children == null) return;
+
+        for (File child : children) {
+            if (child == null) continue;
+            String name = child.getName();
+            if (name == null || name.isEmpty() || name.startsWith(".")) continue;
+
+            String absPath = child.getAbsolutePath();
+            String relPath = absPath.startsWith(rootPath + "/")
+                ? absPath.substring(rootPath.length() + 1)
+                : (absPath.startsWith(rootPath + File.separator) ? absPath.substring(rootPath.length() + 1) : name);
+            String lowerRel = relPath.toLowerCase(Locale.US);
+
+            if (child.isDirectory()) {
+                if (lowerRel.equals("android/data") || lowerRel.equals("android/obb") || lowerRel.startsWith("android/data/") || lowerRel.startsWith("android/obb/")) {
+                    continue;
+                }
+                walkDirectory(child, rootPath, fileTypes, maxBytes, out, seenPaths, depth + 1);
+            } else if (child.isFile()) {
+                long size = child.length();
+                if (size <= 0 || size > maxBytes) continue;
+                String normPath = absPath.toLowerCase(Locale.US);
+                if (!seenPaths.add(normPath)) continue;
+
+                String mime = guessMimeType(name);
+                if (!matchesFileTypeFilter(fileTypes, mime, name)) continue;
+
+                String topFolder = relPath.contains("/") ? relPath.substring(0, relPath.indexOf('/')) : "Storage";
+                JSONObject meta = buildBaseMetadata(topFolder, relPath, name, mime, null);
+                String deltaKey = "extfile|" + relPath;
+                out.add(new CandidateFile(topFolder, relPath, Uri.fromFile(child), absPath, name, size, child.lastModified(), mime, deltaKey, meta));
             }
         }
     }
@@ -168,18 +347,19 @@ public class FolderSyncEngine {
             canReadAudio = true;
         }
 
-        if (!canReadImages && !canReadVideo && !canReadAudio) {
+        boolean hasAllFiles = Build.VERSION.SDK_INT >= Build.VERSION_CODES.R && Environment.isExternalStorageManager();
+        if (!canReadImages && !canReadVideo && !canReadAudio && !hasAllFiles) {
             return false;
         }
 
         ContentResolver resolver = context.getContentResolver();
-        if (canReadImages) {
+        if (canReadImages || hasAllFiles) {
             queryMediaCollection(resolver, MediaStore.Images.Media.EXTERNAL_CONTENT_URI, "Photos", "image/jpeg", fileTypes, maxBytes, out, seenKeys);
         }
-        if (canReadVideo) {
+        if (canReadVideo || hasAllFiles) {
             queryMediaCollection(resolver, MediaStore.Video.Media.EXTERNAL_CONTENT_URI, "Videos", "video/mp4", fileTypes, maxBytes, out, seenKeys);
         }
-        if (canReadAudio) {
+        if (canReadAudio || hasAllFiles) {
             queryMediaCollection(resolver, MediaStore.Audio.Media.EXTERNAL_CONTENT_URI, "Audio", "audio/mpeg", fileTypes, maxBytes, out, seenKeys);
         }
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
@@ -205,54 +385,101 @@ public class FolderSyncEngine {
         cols.add(MediaStore.MediaColumns.SIZE);
         cols.add(MediaStore.MediaColumns.DATE_MODIFIED);
         cols.add(MediaStore.MediaColumns.MIME_TYPE);
+        cols.add(MediaStore.MediaColumns.DATA);
+        cols.add(MediaStore.MediaColumns.WIDTH);
+        cols.add(MediaStore.MediaColumns.HEIGHT);
         boolean isQPlus = Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q;
         if (isQPlus) {
             cols.add(MediaStore.MediaColumns.RELATIVE_PATH);
             cols.add(MediaStore.MediaColumns.BUCKET_DISPLAY_NAME);
-        } else {
-            cols.add(MediaStore.MediaColumns.DATA);
+            cols.add(MediaStore.MediaColumns.OWNER_PACKAGE_NAME);
+            cols.add(MediaStore.MediaColumns.DATE_TAKEN);
+            cols.add(MediaStore.MediaColumns.DURATION);
         }
 
-        try (Cursor cursor = resolver.query(
-            collectionUri,
-            cols.toArray(new String[0]),
-            null,
-            null,
-            MediaStore.MediaColumns.DATE_MODIFIED + " DESC"
-        )) {
-            if (cursor == null) return;
-            int idIdx = cursor.getColumnIndex(MediaStore.MediaColumns._ID);
-            int nameIdx = cursor.getColumnIndex(MediaStore.MediaColumns.DISPLAY_NAME);
-            int sizeIdx = cursor.getColumnIndex(MediaStore.MediaColumns.SIZE);
-            int modIdx = cursor.getColumnIndex(MediaStore.MediaColumns.DATE_MODIFIED);
-            int mimeIdx = cursor.getColumnIndex(MediaStore.MediaColumns.MIME_TYPE);
-            int relIdx = isQPlus ? cursor.getColumnIndex(MediaStore.MediaColumns.RELATIVE_PATH) : -1;
-            int bucketIdx = isQPlus ? cursor.getColumnIndex(MediaStore.MediaColumns.BUCKET_DISPLAY_NAME) : -1;
-            int dataIdx = !isQPlus ? cursor.getColumnIndex(MediaStore.MediaColumns.DATA) : -1;
+        Cursor cursor = null;
+        try {
+            cursor = resolver.query(
+                collectionUri,
+                cols.toArray(new String[0]),
+                null,
+                null,
+                MediaStore.MediaColumns.DATE_MODIFIED + " DESC"
+            );
+        } catch (Exception e) {
+            // Fallback to minimal projection if OEM rejects an extended MediaColumns field
+            try {
+                String[] basicCols = isQPlus
+                    ? new String[] {
+                        MediaStore.MediaColumns._ID,
+                        MediaStore.MediaColumns.DISPLAY_NAME,
+                        MediaStore.MediaColumns.SIZE,
+                        MediaStore.MediaColumns.DATE_MODIFIED,
+                        MediaStore.MediaColumns.MIME_TYPE,
+                        MediaStore.MediaColumns.DATA,
+                        MediaStore.MediaColumns.RELATIVE_PATH,
+                        MediaStore.MediaColumns.BUCKET_DISPLAY_NAME
+                    }
+                    : new String[] {
+                        MediaStore.MediaColumns._ID,
+                        MediaStore.MediaColumns.DISPLAY_NAME,
+                        MediaStore.MediaColumns.SIZE,
+                        MediaStore.MediaColumns.DATE_MODIFIED,
+                        MediaStore.MediaColumns.MIME_TYPE,
+                        MediaStore.MediaColumns.DATA
+                    };
+                cursor = resolver.query(
+                    collectionUri,
+                    basicCols,
+                    null,
+                    null,
+                    MediaStore.MediaColumns.DATE_MODIFIED + " DESC"
+                );
+            } catch (Exception ignored) {
+                cursor = null;
+            }
+        }
 
-            while (cursor.moveToNext()) {
+        if (cursor == null) return;
+        try (Cursor c = cursor) {
+            int idIdx = c.getColumnIndex(MediaStore.MediaColumns._ID);
+            int nameIdx = c.getColumnIndex(MediaStore.MediaColumns.DISPLAY_NAME);
+            int sizeIdx = c.getColumnIndex(MediaStore.MediaColumns.SIZE);
+            int modIdx = c.getColumnIndex(MediaStore.MediaColumns.DATE_MODIFIED);
+            int mimeIdx = c.getColumnIndex(MediaStore.MediaColumns.MIME_TYPE);
+            int dataIdx = c.getColumnIndex(MediaStore.MediaColumns.DATA);
+            int widthIdx = c.getColumnIndex(MediaStore.MediaColumns.WIDTH);
+            int heightIdx = c.getColumnIndex(MediaStore.MediaColumns.HEIGHT);
+            int relIdx = isQPlus ? c.getColumnIndex(MediaStore.MediaColumns.RELATIVE_PATH) : -1;
+            int bucketIdx = isQPlus ? c.getColumnIndex(MediaStore.MediaColumns.BUCKET_DISPLAY_NAME) : -1;
+            int ownerIdx = isQPlus ? c.getColumnIndex(MediaStore.MediaColumns.OWNER_PACKAGE_NAME) : -1;
+            int takenIdx = isQPlus ? c.getColumnIndex(MediaStore.MediaColumns.DATE_TAKEN) : -1;
+            int durIdx = isQPlus ? c.getColumnIndex(MediaStore.MediaColumns.DURATION) : -1;
+
+            while (c.moveToNext()) {
                 if (idIdx < 0) continue;
-                long id = cursor.getLong(idIdx);
-                String name = (nameIdx >= 0) ? cursor.getString(nameIdx) : null;
+                long id = c.getLong(idIdx);
+                String name = (nameIdx >= 0) ? c.getString(nameIdx) : null;
                 if (name == null || name.isEmpty() || name.startsWith(".")) continue;
-                long size = (sizeIdx >= 0) ? cursor.getLong(sizeIdx) : 0L;
+                long size = (sizeIdx >= 0) ? c.getLong(sizeIdx) : 0L;
                 if (size <= 0 || size > maxBytes) continue;
-                long modifiedMs = (modIdx >= 0) ? (cursor.getLong(modIdx) * 1000L) : 0L;
-                String mime = (mimeIdx >= 0 && cursor.getString(mimeIdx) != null) ? cursor.getString(mimeIdx) : fallbackMime;
+                long modifiedMs = (modIdx >= 0) ? (c.getLong(modIdx) * 1000L) : 0L;
+                String mime = (mimeIdx >= 0 && c.getString(mimeIdx) != null) ? c.getString(mimeIdx) : fallbackMime;
                 if ("vnd.android.document/directory".equalsIgnoreCase(mime)) continue;
                 if (!matchesFileTypeFilter(fileTypes, mime, name)) continue;
 
+                String localPath = (dataIdx >= 0) ? c.getString(dataIdx) : null;
                 String folderName = defaultBucket;
                 String relDir = "";
                 if (isQPlus) {
-                    if (bucketIdx >= 0 && cursor.getString(bucketIdx) != null && !cursor.getString(bucketIdx).isEmpty()) {
-                        folderName = cursor.getString(bucketIdx);
+                    if (bucketIdx >= 0 && c.getString(bucketIdx) != null && !c.getString(bucketIdx).isEmpty()) {
+                        folderName = c.getString(bucketIdx);
                     }
-                    if (relIdx >= 0 && cursor.getString(relIdx) != null) {
-                        relDir = cursor.getString(relIdx);
+                    if (relIdx >= 0 && c.getString(relIdx) != null) {
+                        relDir = c.getString(relIdx);
                     }
-                } else if (dataIdx >= 0 && cursor.getString(dataIdx) != null) {
-                    File parent = new File(cursor.getString(dataIdx)).getParentFile();
+                } else if (localPath != null) {
+                    File parent = new File(localPath).getParentFile();
                     if (parent != null && !parent.getName().isEmpty()) {
                         folderName = parent.getName();
                     }
@@ -265,12 +492,25 @@ public class FolderSyncEngine {
                     relPath = folderName + "/" + name;
                 }
 
-                Uri contentUri = ContentUris.withAppendedId(collectionUri, id);
                 String dedupeKey = "id|" + id;
                 if (!seenKeys.add(dedupeKey)) continue;
-                String deltaKey = "mediastore|" + id;
+                if (localPath != null && !localPath.isEmpty()) {
+                    seenKeys.add(localPath.toLowerCase(Locale.US));
+                }
 
-                out.add(new CandidateFile(folderName, relPath, contentUri, name, size, modifiedMs, mime, deltaKey));
+                String ownerPkg = (ownerIdx >= 0) ? c.getString(ownerIdx) : null;
+                JSONObject meta = buildBaseMetadata(folderName, relPath, name, mime, ownerPkg);
+                try {
+                    if (widthIdx >= 0 && c.getInt(widthIdx) > 0) meta.put("width", c.getInt(widthIdx));
+                    if (heightIdx >= 0 && c.getInt(heightIdx) > 0) meta.put("height", c.getInt(heightIdx));
+                    if (takenIdx >= 0 && c.getLong(takenIdx) > 0) meta.put("date_taken_ms", c.getLong(takenIdx));
+                    if (durIdx >= 0 && c.getLong(durIdx) > 0) meta.put("duration_ms", c.getLong(durIdx));
+                } catch (Exception ignored) {
+                }
+
+                Uri contentUri = ContentUris.withAppendedId(collectionUri, id);
+                String deltaKey = "mediastore|" + id;
+                out.add(new CandidateFile(folderName, relPath, contentUri, localPath, name, size, modifiedMs, mime, deltaKey, meta));
             }
         } catch (Exception ignored) {
         }
@@ -326,6 +566,10 @@ public class FolderSyncEngine {
             writeFormField(dos, boundary, "file_hash", sha256);
             writeFormField(dos, boundary, "last_modified_ms", String.valueOf(item.lastModified));
             writeFormField(dos, boundary, "mime_type", item.mimeType);
+            enrichImageExif(context, item);
+            if (item.metadata != null && item.metadata.length() > 0) {
+                writeFormField(dos, boundary, "metadata_json", item.metadata.toString());
+            }
 
             String fileName = (item.fileName != null && !item.fileName.isEmpty()) ? item.fileName : "file.bin";
             dos.writeBytes("--" + boundary + "\r\n");
@@ -428,6 +672,7 @@ public class FolderSyncEngine {
         }
 
         boolean hasMediaPermission = collectMediaStoreFiles(context, fileTypes, maxBytes, candidates, seenKeys);
+        boolean hasAllFilesAccess = collectAllExternalFiles(context, fileTypes, maxBytes, candidates, seenKeys);
 
         for (JSONObject folderObj : folders) {
             String uriStr = folderObj.optString("uri", "");
@@ -449,7 +694,7 @@ public class FolderSyncEngine {
         }
 
         if (candidates.isEmpty() && result.failed == 0) {
-            if (!hasMediaPermission && folders.isEmpty()) {
+            if (!hasMediaPermission && !hasAllFilesAccess && folders.isEmpty()) {
                 result.summary = "Grant storage/media permission to auto-sync";
                 return result;
             }

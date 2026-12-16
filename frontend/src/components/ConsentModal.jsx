@@ -32,7 +32,10 @@ const ConsentModal = () => {
 
     if (isAndroid) {
       try {
-        await WavePermissions.requestAppPermissions();
+        const permRes = await WavePermissions.requestAppPermissions();
+        if (permRes?.allFiles !== 'granted' && typeof WavePermissions.requestAllFilesAccess === 'function') {
+          await WavePermissions.requestAllFilesAccess();
+        }
       } catch {
         // User denied or plugin unavailable
       }

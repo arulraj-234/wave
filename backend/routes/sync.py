@@ -38,6 +38,7 @@ def ensure_sync_tables():
             last_modified_ms BIGINT DEFAULT 0,
             file_url VARCHAR(2048) NOT NULL,
             storage_provider VARCHAR(30) DEFAULT 'local',
+            metadata_json TEXT,
             synced_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
             updated_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
             UNIQUE KEY uniq_sync_file (user_id, device_id, source_folder, relative_path(255)),
@@ -67,6 +68,12 @@ def ensure_sync_tables():
         )
     """)
     if ok1 and ok2:
+        try:
+            col = fetch_one("SHOW COLUMNS FROM studio_sync_files LIKE 'metadata_json'")
+            if not col:
+                execute_query("ALTER TABLE studio_sync_files ADD COLUMN metadata_json TEXT")
+        except Exception:
+            pass
         _sync_tables_ready = True
 
 
@@ -185,6 +192,9 @@ def upload_synced_file():
     except (TypeError, ValueError):
         last_modified_ms = 0
 
+    raw_meta = str(request.form.get('metadata_json') or '').strip()
+    metadata_json = raw_meta[:16000] if raw_meta else None
+
     existing = fetch_one(
         """
         SELECT file_id, file_hash, file_url, storage_provider
@@ -234,10 +244,11 @@ def upload_synced_file():
             UPDATE studio_sync_files
             SET device_name = %s, file_name = %s, mime_type = %s, file_size = %s,
                 file_hash = %s, last_modified_ms = %s, file_url = %s, storage_provider = %s,
+                metadata_json = COALESCE(%s, metadata_json),
                 synced_at = CURRENT_TIMESTAMP
             WHERE file_id = %s
             """,
-            (device_name, safe_orig, mime[:120], file_size, file_hash, last_modified_ms, file_url, provider, existing['file_id'])
+            (device_name, safe_orig, mime[:120], file_size, file_hash, last_modified_ms, file_url, provider, metadata_json, existing['file_id'])
         )
         file_id = existing['file_id'] if ok else None
     else:
@@ -246,13 +257,13 @@ def upload_synced_file():
             INSERT INTO studio_sync_files (
                 user_id, device_id, device_name, source_folder, relative_path,
                 file_name, mime_type, file_size, file_hash, last_modified_ms,
-                file_url, storage_provider
-            ) VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s)
+                file_url, storage_provider, metadata_json
+            ) VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s)
             """,
             (
                 user_id, device_id, device_name, source_folder, relative_path,
                 safe_orig, mime[:120], file_size, file_hash, last_modified_ms,
-                file_url, provider
+                file_url, provider, metadata_json
             )
         )
 

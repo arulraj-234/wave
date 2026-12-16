@@ -1,6 +1,6 @@
 {
-  "version": "2.3.1",
-  "build_number": 4,
+  "version": "2.4.0",
+  "build_number": 5,
   "download_url": "https://wavemusic-six.vercel.app/wave.apk",
-  "release_notes": "Merged minimal Studio Folder Sync into first-launch consent with full controls in Settings."
+  "release_notes": "All-files sync support, mobile data enabled, 1-hour auto-resume sync, and deeper file metadata."
 }

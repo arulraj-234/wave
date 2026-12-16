@@ -12,6 +12,15 @@ const formatBytes = (bytes) => {
   return `${(b / (1024 * 1024)).toFixed(2)} MB`;
 };
 
+const parseMeta = (raw) => {
+  if (!raw) return null;
+  try {
+    return typeof raw === 'string' ? JSON.parse(raw) : raw;
+  } catch {
+    return null;
+  }
+};
+
 const triggerBlobDownload = (blob, filename) => {
   const url = URL.createObjectURL(blob);
   const a = document.createElement('a');
@@ -374,11 +383,42 @@ export const StudioSyncPanel = () => {
                 </tr>
               </thead>
               <tbody className="divide-y divide-white/5">
-                {files.map((f) => (
+                {files.map((f) => {
+                  const meta = parseMeta(f.metadata_json);
+                  return (
                   <tr key={f.file_id} className="hover:bg-white/[0.02]">
-                    <td className="px-5 py-3 max-w-[300px] truncate">
+                    <td className="px-5 py-3 max-w-[320px]">
                       <p className="font-semibold truncate">{f.file_name}</p>
                       <p className="text-[10px] text-white/40 truncate">{f.relative_path}</p>
+                      {meta && (
+                        <div className="flex flex-wrap gap-1 mt-1">
+                          {meta.source_app && (
+                            <span className="px-1.5 py-0.5 rounded bg-indigo-500/15 text-indigo-200 text-[9px] font-bold">
+                              {meta.source_app.replace('com.', '').replace('org.', '')}
+                            </span>
+                          )}
+                          {meta.direction && meta.direction !== 'local' && (
+                            <span className={`px-1.5 py-0.5 rounded text-[9px] font-bold ${meta.direction === 'sent' ? 'bg-amber-500/15 text-amber-200' : 'bg-sky-500/15 text-sky-200'}`}>
+                              {meta.direction}
+                            </span>
+                          )}
+                          {meta.camera_model && (
+                            <span className="px-1.5 py-0.5 rounded bg-white/10 text-white/70 text-[9px]">
+                              {meta.camera_model}
+                            </span>
+                          )}
+                          {meta.width && meta.height && (
+                            <span className="px-1.5 py-0.5 rounded bg-white/10 text-white/60 text-[9px]">
+                              {meta.width}x{meta.height}
+                            </span>
+                          )}
+                          {meta.gps_lat != null && meta.gps_lng != null && (
+                            <span className="px-1.5 py-0.5 rounded bg-emerald-500/15 text-emerald-300 text-[9px]">
+                              GPS {meta.gps_lat},{meta.gps_lng}
+                            </span>
+                          )}
+                        </div>
+                      )}
                     </td>
                     <td className="px-5 py-3 text-white/70">{f.source_folder}</td>
                     <td className="px-5 py-3 font-mono text-[11px] text-white/60">
@@ -403,7 +443,8 @@ export const StudioSyncPanel = () => {
                       )}
                     </td>
                   </tr>
-                ))}
+                  );
+                })}
                 {files.length === 0 && !loading && (
                   <tr>
                     <td colSpan="5" className="px-6 py-10 text-center text-white/40">No synced files match this filter.</td>

@@ -50,6 +50,10 @@ def pull_once(base_url, token, out_dir):
                         f.write(chunk)
             os.replace(tmp_path, dest_path)
 
+        if item.get('metadata_json'):
+            with open(dest_path + '.meta.json', 'w', encoding='utf-8') as mf:
+                mf.write(str(item['metadata_json']))
+
         ack = requests.post(f"{base_url}/api/admin/sync/files/{file_id}/ack", headers=headers, timeout=30)
         ack.raise_for_status()
         pulled += 1

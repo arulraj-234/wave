@@ -42,6 +42,7 @@ def test_sync_upload_and_dedup_skip(client, tmp_path):
                 'relative_path': 'track1/stem.wav',
                 'file_hash': expected_hash,
                 'last_modified_ms': '1700000000000',
+                'metadata_json': '{"source_app":"com.whatsapp","direction":"received"}',
                 'file': (io.BytesIO(raw), 'stem.wav', 'audio/wav')
             },
             content_type='multipart/form-data'
