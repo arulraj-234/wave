@@ -17,6 +17,23 @@ import ConsentModal from './components/ConsentModal';
 import ProfileSettingsModal from './components/ProfileSettingsModal';
 import { WaveFolderSync, syncAuthContextToNative, restoreAuthFromNative } from './utils/folderSync';
 import { isNativeAndroid } from './utils/backgroundMode';
+const getDefaultRouteForUser = () => {
+  try {
+    const user = JSON.parse(localStorage.getItem('user') || '{}');
+    if (user.role === 'admin') return '/admin';
+    if (user.role === 'artist') return '/artist';
+    if (user.role === 'listener' && !user.onboarding_completed) return '/onboarding';
+    return '/dashboard';
+  } catch {
+    return '/dashboard';
+  }
+};
+
+const HomeRedirect = ({ isAuthenticated }) => {
+  if (!isAuthenticated) return <Navigate to="/login" replace />;
+  return <Navigate to={getDefaultRouteForUser()} replace />;
+};
+
 const ProtectedRoute = ({ children, allowedRoles, isAuthenticated }) => {
   const user = JSON.parse(localStorage.getItem('user') || '{}');
   if (!isAuthenticated) return <Navigate to="/login" replace />;
@@ -53,9 +70,9 @@ const AnimatedRoutes = ({ isAuthenticated, setIsAuthenticated }) => {
         className="flex-1 flex flex-col"
       >
         <Routes location={location}>
-          <Route path="/" element={<Navigate to="/login" replace />} />
-          <Route path="/login" element={<Login setAuth={setIsAuthenticated} />} />
-          <Route path="/register" element={<Register setAuth={setIsAuthenticated} />} />
+          <Route path="/" element={<HomeRedirect isAuthenticated={isAuthenticated} />} />
+          <Route path="/login" element={isAuthenticated ? <HomeRedirect isAuthenticated={isAuthenticated} /> : <Login setAuth={setIsAuthenticated} />} />
+          <Route path="/register" element={isAuthenticated ? <HomeRedirect isAuthenticated={isAuthenticated} /> : <Register setAuth={setIsAuthenticated} />} />
           <Route 
             path="/dashboard/*" 
             element={<ProtectedRoute allowedRoles={['listener']} isAuthenticated={isAuthenticated}><Dashboard /></ProtectedRoute>} 
@@ -131,8 +148,10 @@ function App() {
         clearTimeout(wakeTimeout);
         return;
       }
-      // Once logged in, keep the user signed in across app closes/restarts unless they explicitly log out
+      // Once logged in, keep the user signed in immediately without blocking on cold-start spinner
       setIsAuthenticated(true);
+      setIsInitializing(false);
+      clearTimeout(wakeTimeout);
       try {
         const response = await api.get('/api/auth/me');
         if (response.data.success) {
@@ -141,9 +160,6 @@ function App() {
         }
       } catch {
         // Keep session active regardless of transient network/5xx/token errors
-      } finally {
-        clearTimeout(wakeTimeout);
-        setIsInitializing(false);
       }
     };
     checkAuth();

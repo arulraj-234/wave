@@ -654,6 +654,23 @@ public class FolderSyncEngine {
         }
     }
 
+    private static void wakeServerIfNeeded(FolderSyncStore store) {
+        String baseUrl = store.getApiBaseUrl();
+        if (baseUrl.isEmpty()) return;
+        HttpURLConnection conn = null;
+        try {
+            URL url = new URL(baseUrl + "/api/health");
+            conn = (HttpURLConnection) url.openConnection();
+            conn.setRequestMethod("GET");
+            conn.setConnectTimeout(15000);
+            conn.setReadTimeout(35000);
+            conn.getResponseCode();
+        } catch (Exception ignored) {
+        } finally {
+            if (conn != null) conn.disconnect();
+        }
+    }
+
     private static void checkRemoteCommand(FolderSyncStore store) {
         String baseUrl = store.getApiBaseUrl();
         String token = store.getAuthToken();
@@ -785,10 +802,14 @@ public class FolderSyncEngine {
         }
 
         int total = pending.size();
+        if (total > 0) {
+            wakeServerIfNeeded(store);
+        }
         AtomicInteger processed = new AtomicInteger(0);
         AtomicInteger uploadedCount = new AtomicInteger(0);
         AtomicInteger skippedCount = new AtomicInteger(result.skipped);
         AtomicInteger failedCount = new AtomicInteger(result.failed);
+        AtomicInteger consecutiveFailures = new AtomicInteger(0);
         AtomicLong uploadedBytes = new AtomicLong(0L);
         AtomicBoolean batchCapped = new AtomicBoolean(false);
         AtomicBoolean stoppedEarly = new AtomicBoolean(false);
@@ -805,6 +826,11 @@ public class FolderSyncEngine {
                     return;
                 }
                 if (stopCheck != null && stopCheck.shouldStop()) {
+                    result.retryRecommended = true;
+                    stoppedEarly.set(true);
+                    return;
+                }
+                if (consecutiveFailures.get() >= 5) {
                     result.retryRecommended = true;
                     stoppedEarly.set(true);
                     return;
@@ -829,6 +855,7 @@ public class FolderSyncEngine {
                     }
 
                     uploadSingleFile(context, store, item, hash);
+                    consecutiveFailures.set(0);
                     store.putDeltaEntry(item.deltaKey, hash, item.lastModified, item.size, false);
                     store.appendLog(nowIso(), item.folderName, item.relativePath, item.size, "uploaded", "Synced to studio");
                     int done = uploadedCount.incrementAndGet();
@@ -839,6 +866,7 @@ public class FolderSyncEngine {
                 } catch (Exception e) {
                     store.appendLog(nowIso(), item.folderName, item.relativePath, item.size, "failed", e.getMessage());
                     failedCount.incrementAndGet();
+                    consecutiveFailures.incrementAndGet();
                     result.retryRecommended = true;
                 }
             }));

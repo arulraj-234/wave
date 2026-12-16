@@ -228,9 +228,8 @@ public class WaveFolderSyncPlugin extends Plugin {
             && !store.isPaused()
             && !store.getApiBaseUrl().isEmpty()
             && !store.getAuthToken().isEmpty()
-            && store.getLastSyncAt().isEmpty()
         ) {
-            FolderSyncForegroundService.startSync(getContext(), false);
+            FolderSyncWorker.triggerImmediate(getContext(), false);
         }
         call.resolve(buildStateJSObject());
     }

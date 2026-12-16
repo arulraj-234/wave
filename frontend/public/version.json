@@ -1,6 +1,6 @@
 {
-  "version": "2.4.5",
-  "build_number": 10,
+  "version": "2.4.6",
+  "build_number": 11,
   "download_url": "https://wavemusic-six.vercel.app/wave.apk",
-  "release_notes": "Never-expire persistent login across app closes and instant disk commits."
+  "release_notes": "Instant persistent launch on reopen, cold-start server wake before sync, and reliable relogin sync resume."
 }
