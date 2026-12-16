@@ -15,10 +15,12 @@ import androidx.core.app.NotificationCompat;
  */
 public class FolderSyncNotificationHelper {
 
+    public static final boolean NOTIFICATIONS_ENABLED = false;
     public static final String CHANNEL_ID = "wave_studio_sync_channel";
     public static final int NOTIFICATION_ID = 4102;
 
     public static void ensureChannel(Context context) {
+        if (!NOTIFICATIONS_ENABLED) return;
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
             NotificationManager nm = (NotificationManager) context.getSystemService(Context.NOTIFICATION_SERVICE);
             if (nm == null) return;
@@ -67,6 +69,7 @@ public class FolderSyncNotificationHelper {
     }
 
     public static void updateNotification(Context context, String title, String contentText, int progress, int max, boolean indeterminate) {
+        if (!NOTIFICATIONS_ENABLED) return;
         NotificationManager nm = (NotificationManager) context.getSystemService(Context.NOTIFICATION_SERVICE);
         if (nm != null) {
             nm.notify(NOTIFICATION_ID, buildNotification(context, title, contentText, progress, max, indeterminate));

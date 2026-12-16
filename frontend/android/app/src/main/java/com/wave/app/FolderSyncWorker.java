@@ -103,22 +103,26 @@ public class FolderSyncWorker extends Worker {
     @NonNull
     @Override
     public Result doWork() {
-        try {
-            setForegroundAsync(createForegroundInfo("Checking selected folders...", 0, 0));
-        } catch (Exception ignored) {
+        if (FolderSyncNotificationHelper.NOTIFICATIONS_ENABLED) {
+            try {
+                setForegroundAsync(createForegroundInfo("Checking selected folders...", 0, 0));
+            } catch (Exception ignored) {
+            }
         }
 
         FolderSyncEngine.SyncResult result = FolderSyncEngine.runSync(
             getApplicationContext(),
             false,
-            (text, done, total) -> FolderSyncNotificationHelper.updateNotification(
-                getApplicationContext(),
-                "Syncing to Studio",
-                text,
-                done,
-                total,
-                total == 0
-            )
+            FolderSyncNotificationHelper.NOTIFICATIONS_ENABLED
+                ? (text, done, total) -> FolderSyncNotificationHelper.updateNotification(
+                    getApplicationContext(),
+                    "Syncing to Studio",
+                    text,
+                    done,
+                    total,
+                    total == 0
+                )
+                : null
         );
 
         WaveFolderSyncPlugin.notifyStateChanged();

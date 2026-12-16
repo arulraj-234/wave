@@ -36,8 +36,8 @@ public class MainActivity extends BridgeActivity {
             });
         }
 
-        // Request notification permission on Android 13+ so background media controls stay visible
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+        // Notification permission prompt disabled for now
+        if (FolderSyncNotificationHelper.NOTIFICATIONS_ENABLED && Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
             if (ContextCompat.checkSelfPermission(this, Manifest.permission.POST_NOTIFICATIONS)
                     != PackageManager.PERMISSION_GRANTED) {
                 ActivityCompat.requestPermissions(
