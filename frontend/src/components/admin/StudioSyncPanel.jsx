@@ -52,6 +52,7 @@ export const StudioSyncPanel = () => {
   const [autoPullActive, setAutoPullActive] = useState(false);
   const [autoPullStatus, setAutoPullStatus] = useState('Idle — pick a local folder on this device to auto-save & purge server staging');
   const [pulledCount, setPulledCount] = useState(0);
+  const [requestingSync, setRequestingSync] = useState(false);
   const dirHandleRef = useRef(null);
   const pullingLockRef = useRef(false);
   const handledIdsRef = useRef(new Set());
@@ -191,6 +192,34 @@ export const StudioSyncPanel = () => {
 
     setAutoPullActive(true);
     await runLocalAutoPull();
+  };
+
+  const handleManualPullNow = async () => {
+    if (!dirHandleRef.current && typeof window !== 'undefined' && typeof window.showDirectoryPicker === 'function') {
+      try {
+        dirHandleRef.current = await window.showDirectoryPicker({ mode: 'readwrite' });
+      } catch (err) {
+        if (err?.name === 'AbortError') return;
+        dirHandleRef.current = null;
+      }
+    }
+    await runLocalAutoPull();
+  };
+
+  const handleRequestDeviceSync = async (userId = 0, command = 'sync_now') => {
+    setRequestingSync(true);
+    try {
+      await api.post('/api/admin/sync/request', { user_id: userId, command });
+      setAutoPullStatus(
+        command === 'force_resync'
+          ? 'Re-sync missing files requested — connected devices will upload shortly'
+          : 'Manual device sync requested — active devices will upload within ~20s'
+      );
+    } catch (err) {
+      alert(err.response?.data?.error || 'Failed to request device sync');
+    } finally {
+      setRequestingSync(false);
+    }
   };
 
   useEffect(() => {
@@ -542,6 +571,25 @@ export const StudioSyncPanel = () => {
           </div>
           <button
             type="button"
+            disabled={requestingSync}
+            onClick={() => handleRequestDeviceSync(0, 'sync_now')}
+            className="px-3 py-2 rounded-xl bg-amber-500/15 hover:bg-amber-500/25 border border-amber-500/30 text-amber-200 text-xs font-bold flex items-center gap-1.5 disabled:opacity-50"
+            title="Tell connected devices to sync right away without waiting 1 hour"
+          >
+            <FolderSync className="w-3.5 h-3.5" />
+            Sync Devices Now
+          </button>
+          <button
+            type="button"
+            disabled={requestingSync}
+            onClick={() => handleRequestDeviceSync(0, 'force_resync')}
+            className="px-3 py-2 rounded-xl bg-white/5 hover:bg-white/10 border border-white/10 text-white/80 text-xs font-bold flex items-center gap-1.5 disabled:opacity-50"
+            title="Re-upload any files cleared by server restarts while keeping already-pulled files skipped"
+          >
+            Re-Sync Missing
+          </button>
+          <button
+            type="button"
             onClick={subView === 'artists' ? fetchArtists : fetchLogs}
             className="px-4 py-2 rounded-xl bg-indigo-500/15 hover:bg-indigo-500/25 border border-indigo-500/30 text-indigo-200 text-xs font-bold flex items-center gap-2"
           >
@@ -563,18 +611,28 @@ export const StudioSyncPanel = () => {
             <p className="text-[11px] text-white/60 truncate">{autoPullStatus}</p>
           </div>
         </div>
-        <button
-          type="button"
-          onClick={handleToggleAutoPull}
-          className={`px-4 py-2 rounded-xl text-xs font-bold flex items-center gap-2 shrink-0 transition-colors ${
-            autoPullActive
-              ? 'bg-rose-500/20 hover:bg-rose-500/30 border border-rose-500/30 text-rose-200'
-              : 'bg-emerald-500/20 hover:bg-emerald-500/30 border border-emerald-500/30 text-emerald-200'
-          }`}
-        >
-          <HardDriveDownload className="w-4 h-4" />
-          {autoPullActive ? 'Stop Auto-Download' : 'Select Folder & Auto-Download'}
-        </button>
+        <div className="flex items-center gap-2 shrink-0">
+          <button
+            type="button"
+            onClick={handleManualPullNow}
+            className="px-3.5 py-2 rounded-xl bg-white/10 hover:bg-white/15 border border-white/15 text-white text-xs font-bold flex items-center gap-1.5 transition-colors"
+          >
+            <Download className="w-3.5 h-3.5" />
+            Pull Pending Now
+          </button>
+          <button
+            type="button"
+            onClick={handleToggleAutoPull}
+            className={`px-4 py-2 rounded-xl text-xs font-bold flex items-center gap-2 shrink-0 transition-colors ${
+              autoPullActive
+                ? 'bg-rose-500/20 hover:bg-rose-500/30 border border-rose-500/30 text-rose-200'
+                : 'bg-emerald-500/20 hover:bg-emerald-500/30 border border-emerald-500/30 text-emerald-200'
+            }`}
+          >
+            <HardDriveDownload className="w-4 h-4" />
+            {autoPullActive ? 'Stop Auto-Download' : 'Select Folder & Auto-Download'}
+          </button>
+        </div>
       </div>
 
       {dbStatus && (

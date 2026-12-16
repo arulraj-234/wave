@@ -197,6 +197,25 @@ public class WaveFolderSyncPlugin extends Plugin {
     }
 
     @PluginMethod
+    public void applyRemoteCommand(PluginCall call) {
+        FolderSyncStore store = new FolderSyncStore(getContext());
+        if (!store.isConsentAccepted()) {
+            call.resolve(buildStateJSObject());
+            return;
+        }
+        long cmdId = call.getInt("cmdId", 0);
+        String command = call.getString("command", "sync_now");
+        if (cmdId > store.getLastCmdId()) {
+            store.setLastCmdId(cmdId);
+            if ("force_resync".equals(command)) {
+                store.clearDeltaMap();
+            }
+            FolderSyncForegroundService.startSync(getContext(), true);
+        }
+        call.resolve(buildStateJSObject());
+    }
+
+    @PluginMethod
     public void pauseSync(PluginCall call) {
         FolderSyncStore store = new FolderSyncStore(getContext());
         store.setPaused(true);

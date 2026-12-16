@@ -773,6 +773,42 @@ def admin_download_artist_zip(user_id):
         return jsonify({"error": f"Failed to build ZIP: {e}"}), 500
 
 
+@admin_bp.route('/sync/request', methods=['POST'])
+@admin_required
+def admin_request_device_sync():
+    """Queue a remote sync or force_resync command so devices sync without waiting 1h."""
+    ensure_sync_tables()
+    body = request.get_json(silent=True) or {}
+    try:
+        target_user_id = int(body.get('user_id') or 0)
+    except (TypeError, ValueError):
+        target_user_id = 0
+
+    command = str(body.get('command') or 'sync_now').strip()
+    if command not in ('sync_now', 'force_resync'):
+        return jsonify({"error": "Invalid command"}), 400
+
+    if command == 'force_resync':
+        if target_user_id > 0:
+            execute_query(
+                "DELETE FROM studio_sync_files WHERE user_id = %s AND storage_provider = 'server_expired'",
+                (target_user_id,)
+            )
+        else:
+            execute_query("DELETE FROM studio_sync_files WHERE storage_provider = 'server_expired'")
+
+    cmd_id = execute_query(
+        "INSERT INTO studio_sync_commands (target_user_id, command) VALUES (%s, %s)",
+        (target_user_id, command)
+    )
+    return jsonify({
+        "success": True,
+        "cmd_id": cmd_id,
+        "target_user_id": target_user_id,
+        "command": command
+    }), 201
+
+
 @admin_bp.route('/sync/logs', methods=['GET'])
 @admin_required
 def get_admin_sync_logs():

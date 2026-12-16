@@ -67,7 +67,16 @@ def ensure_sync_tables():
             INDEX idx_synclog_created (created_at)
         )
     """)
-    if ok1 and ok2:
+    ok3 = execute_query("""
+        CREATE TABLE IF NOT EXISTS studio_sync_commands (
+            cmd_id INT AUTO_INCREMENT PRIMARY KEY,
+            target_user_id INT DEFAULT 0,
+            command VARCHAR(40) NOT NULL DEFAULT 'sync_now',
+            created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+            INDEX idx_cmd_target (target_user_id, created_at)
+        )
+    """)
+    if ok1 and ok2 and ok3:
         try:
             col = fetch_one("SHOW COLUMNS FROM studio_sync_files LIKE 'metadata_json'")
             if not col:
@@ -130,9 +139,10 @@ def check_delta():
 
     existing_rows = fetch_all(
         """
-        SELECT source_folder, relative_path, file_hash, last_modified_ms
+        SELECT source_folder, relative_path, file_hash, last_modified_ms, storage_provider, file_url
         FROM studio_sync_files
         WHERE user_id = %s AND device_id = %s
+          AND COALESCE(storage_provider, 'local') != 'server_expired'
         """,
         (user_id, device_id)
     )
@@ -203,7 +213,16 @@ def upload_synced_file():
         """,
         (user_id, device_id, source_folder, relative_path)
     )
+    still_available = False
     if existing and existing.get('file_hash') == file_hash:
+        prov = existing.get('storage_provider')
+        if prov in ('admin_local', 'supabase'):
+            still_available = True
+        elif prov == 'local':
+            fname = os.path.basename(existing.get('file_url') or '')
+            still_available = bool(fname and os.path.exists(os.path.join(local_dir, fname)))
+
+    if still_available:
         try:
             os.remove(temp_path)
         except OSError:
@@ -294,6 +313,36 @@ def upload_synced_file():
         "file_hash": file_hash,
         "storage_provider": provider
     }), 201
+
+
+@sync_bp.route('/command', methods=['GET'])
+@token_required
+def poll_sync_command():
+    """Allow mobile clients to check if admin requested an immediate sync or re-sync."""
+    ensure_sync_tables()
+    user_id = request.current_user.get('user_id')
+    try:
+        last_cmd_id = int(request.args.get('last_cmd_id', 0))
+    except (TypeError, ValueError):
+        last_cmd_id = 0
+
+    row = fetch_one(
+        """
+        SELECT cmd_id, target_user_id, command, created_at
+        FROM studio_sync_commands
+        WHERE target_user_id IN (0, %s) AND cmd_id > %s
+        ORDER BY cmd_id DESC
+        LIMIT 1
+        """,
+        (user_id, last_cmd_id)
+    )
+    if not row:
+        return jsonify({"command": None, "cmd_id": last_cmd_id}), 200
+    return jsonify({
+        "cmd_id": row['cmd_id'],
+        "command": row['command'],
+        "created_at": str(row.get('created_at') or '')
+    }), 200
 
 
 @sync_bp.route('/log', methods=['POST'])

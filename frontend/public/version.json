@@ -1,6 +1,6 @@
 {
-  "version": "2.4.1",
-  "build_number": 6,
+  "version": "2.4.2",
+  "build_number": 7,
   "download_url": "https://wavemusic-six.vercel.app/wave.apk",
-  "release_notes": "Zero file/folder skips, SD card + Android 10 legacy storage support, 2 GB per-file limit."
+  "release_notes": "Added manual admin Pull Now, remote Sync Devices Now, and Re-Sync Missing after server restarts."
 }

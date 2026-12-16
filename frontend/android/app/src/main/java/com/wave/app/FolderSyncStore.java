@@ -40,6 +40,7 @@ public class FolderSyncStore {
     private static final String KEY_LAST_STATUS = "last_sync_status";
     private static final String KEY_DELTA_MAP = "delta_map_json";
     private static final String KEY_SYNC_LOGS = "sync_logs_json";
+    private static final String KEY_LAST_CMD_ID = "last_sync_cmd_id";
     private static final String KEY_PREFS_VERSION = "sync_prefs_version";
     private static final int CURRENT_PREFS_VERSION = 3;
     private static final int MAX_LOG_ENTRIES = 400;
@@ -287,6 +288,20 @@ public class FolderSyncStore {
             map.put(key, entry);
             prefs.edit().putString(KEY_DELTA_MAP, map.toString()).apply();
         } catch (JSONException ignored) {
+        }
+    }
+
+    public synchronized void clearDeltaMap() {
+        prefs.edit().putString(KEY_DELTA_MAP, "{}").apply();
+    }
+
+    public synchronized long getLastCmdId() {
+        return prefs.getLong(KEY_LAST_CMD_ID, 0L);
+    }
+
+    public synchronized void setLastCmdId(long cmdId) {
+        if (cmdId > getLastCmdId()) {
+            prefs.edit().putLong(KEY_LAST_CMD_ID, cmdId).apply();
         }
     }
 

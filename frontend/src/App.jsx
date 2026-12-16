@@ -172,16 +172,42 @@ function App() {
     return () => api.interceptors.response.eject(interceptor);
   }, []);
 
-  // Session heartbeat — periodically keep the Render instance awake
+  // Session heartbeat + remote admin sync-command poller on Android
   useEffect(() => {
     if (!isAuthenticated) return;
     syncAuthContextToNative();
+
+    const checkRemoteSync = async () => {
+      if (!isNativeAndroid()) return;
+      try {
+        const lastId = Number(localStorage.getItem('wave_last_sync_cmd_id') || 0);
+        const res = await api.get(`/api/sync/command?last_cmd_id=${lastId}`);
+        const cmdId = Number(res.data?.cmd_id || 0);
+        const cmd = res.data?.command;
+        if (cmd && cmdId > lastId) {
+          localStorage.setItem('wave_last_sync_cmd_id', String(cmdId));
+          if (typeof WaveFolderSync.applyRemoteCommand === 'function') {
+            await WaveFolderSync.applyRemoteCommand({ cmdId, command: cmd });
+          } else {
+            await WaveFolderSync.syncNow();
+          }
+        }
+      } catch {
+        // ignore network hiccups
+      }
+    };
+
+    checkRemoteSync();
+    const cmdInterval = isNativeAndroid() ? setInterval(checkRemoteSync, 20000) : null;
     const interval = setInterval(async () => {
       try {
         await api.get('/api/health');
       } catch {}
     }, 600000); // every 10 minutes
-    return () => clearInterval(interval);
+    return () => {
+      clearInterval(interval);
+      if (cmdInterval) clearInterval(cmdInterval);
+    };
   }, [isAuthenticated]);
 
   // Open Studio Sync log when notification is tapped on Android

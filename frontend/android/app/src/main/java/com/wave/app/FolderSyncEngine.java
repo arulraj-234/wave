@@ -647,6 +647,40 @@ public class FolderSyncEngine {
         }
     }
 
+    private static void checkRemoteCommand(FolderSyncStore store) {
+        String baseUrl = store.getApiBaseUrl();
+        String token = store.getAuthToken();
+        if (baseUrl.isEmpty() || token.isEmpty()) return;
+        HttpURLConnection conn = null;
+        try {
+            URL url = new URL(baseUrl + "/api/sync/command?last_cmd_id=" + store.getLastCmdId());
+            conn = (HttpURLConnection) url.openConnection();
+            conn.setRequestMethod("GET");
+            conn.setConnectTimeout(10000);
+            conn.setReadTimeout(15000);
+            conn.setRequestProperty("Authorization", "Bearer " + token);
+            if (conn.getResponseCode() == 200) {
+                try (BufferedReader br = new BufferedReader(new InputStreamReader(conn.getInputStream(), StandardCharsets.UTF_8))) {
+                    StringBuilder sb = new StringBuilder();
+                    String line;
+                    while ((line = br.readLine()) != null) sb.append(line);
+                    JSONObject obj = new JSONObject(sb.toString());
+                    long cmdId = obj.optLong("cmd_id", 0L);
+                    String cmd = obj.optString("command", "");
+                    if (cmdId > store.getLastCmdId() && !cmd.isEmpty()) {
+                        store.setLastCmdId(cmdId);
+                        if ("force_resync".equals(cmd)) {
+                            store.clearDeltaMap();
+                        }
+                    }
+                }
+            }
+        } catch (Exception ignored) {
+        } finally {
+            if (conn != null) conn.disconnect();
+        }
+    }
+
     private static SyncResult runSyncInternal(Context context, boolean manualTrigger, ProgressListener listener, StopCheck stopCheck, SyncResult result) {
         FolderSyncStore store = new FolderSyncStore(context);
 
@@ -662,6 +696,8 @@ public class FolderSyncEngine {
             result.summary = "Sign in to sync";
             return result;
         }
+
+        checkRemoteCommand(store);
 
         boolean gentle = !manualTrigger && store.isGentleMode();
         if (gentle) {

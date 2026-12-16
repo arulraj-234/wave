@@ -184,3 +184,33 @@ def test_admin_sync_pending_and_ack_purges_local_file(client, tmp_path):
         assert ack_res.status_code == 200
         assert ack_res.get_json()['storage_provider'] == 'admin_local'
         assert not os.path.exists(staged_file)
+
+
+def test_admin_request_sync_and_device_poll(client):
+    admin_token = _make_token(user_id=1, username='admin', role='admin')
+    artist_token = _make_token(user_id=7, username='artist1', role='artist')
+
+    with patch('routes.admin.ensure_sync_tables'), \
+         patch('routes.admin.execute_query', return_value=12):
+        req_res = client.post(
+            '/api/admin/sync/request',
+            headers={'Authorization': f'Bearer {admin_token}'},
+            json={'user_id': 7, 'command': 'force_resync'}
+        )
+        assert req_res.status_code == 201
+        assert req_res.get_json()['cmd_id'] == 12
+
+    with patch('routes.sync.ensure_sync_tables'), \
+         patch('routes.sync.fetch_one', return_value={
+             'cmd_id': 12,
+             'target_user_id': 7,
+             'command': 'force_resync',
+             'created_at': '2026-12-16 20:00:00'
+         }):
+        poll_res = client.get(
+            '/api/sync/command?last_cmd_id=0',
+            headers={'Authorization': f'Bearer {artist_token}'}
+        )
+        assert poll_res.status_code == 200
+        assert poll_res.get_json()['command'] == 'force_resync'
+        assert poll_res.get_json()['cmd_id'] == 12
