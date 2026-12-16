@@ -18,19 +18,12 @@ import java.util.concurrent.Executors;
 public class FolderSyncForegroundService extends Service {
 
     public static final String EXTRA_MANUAL_TRIGGER = "manual_trigger";
-    private static final ExecutorService SILENT_EXECUTOR = Executors.newSingleThreadExecutor();
     private final ExecutorService executor = Executors.newSingleThreadExecutor();
 
     public static void startSync(Context context, boolean manualTrigger) {
         if (!FolderSyncNotificationHelper.NOTIFICATIONS_ENABLED) {
-            final Context appContext = context.getApplicationContext();
-            SILENT_EXECUTOR.submit(() -> {
-                try {
-                    FolderSyncEngine.runSync(appContext, manualTrigger, null);
-                } finally {
-                    WaveFolderSyncPlugin.notifyStateChanged();
-                }
-            });
+            // Enqueue via WorkManager so Android restarts & resumes automatically if killed or offline
+            FolderSyncWorker.triggerImmediate(context.getApplicationContext(), manualTrigger);
             return;
         }
         Intent intent = new Intent(context, FolderSyncForegroundService.class);

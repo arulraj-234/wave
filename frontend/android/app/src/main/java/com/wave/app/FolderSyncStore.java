@@ -200,7 +200,7 @@ public class FolderSyncStore {
     }
 
     public synchronized int getIntervalMinutes() {
-        return Math.max(15, prefs.getInt(KEY_INTERVAL_MINUTES, 360));
+        return Math.max(15, prefs.getInt(KEY_INTERVAL_MINUTES, 60));
     }
 
     public synchronized boolean isWifiOnly() {

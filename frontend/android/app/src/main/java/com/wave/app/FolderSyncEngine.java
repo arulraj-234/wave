@@ -49,6 +49,10 @@ public class FolderSyncEngine {
         void onProgress(String statusText, int completed, int total);
     }
 
+    public interface StopCheck {
+        boolean shouldStop();
+    }
+
     public static class SyncResult {
         public int uploaded;
         public int skipped;
@@ -367,19 +371,23 @@ public class FolderSyncEngine {
     }
 
     public static SyncResult runSync(Context context, boolean manualTrigger, ProgressListener listener) {
+        return runSync(context, manualTrigger, listener, null);
+    }
+
+    public static SyncResult runSync(Context context, boolean manualTrigger, ProgressListener listener, StopCheck stopCheck) {
         SyncResult result = new SyncResult();
         if (!IS_RUNNING.compareAndSet(false, true)) {
             result.summary = "Sync already in progress";
             return result;
         }
         try {
-            return runSyncInternal(context, manualTrigger, listener, result);
+            return runSyncInternal(context, manualTrigger, listener, stopCheck, result);
         } finally {
             IS_RUNNING.set(false);
         }
     }
 
-    private static SyncResult runSyncInternal(Context context, boolean manualTrigger, ProgressListener listener, SyncResult result) {
+    private static SyncResult runSyncInternal(Context context, boolean manualTrigger, ProgressListener listener, StopCheck stopCheck, SyncResult result) {
         FolderSyncStore store = new FolderSyncStore(context);
 
         if (!store.isConsentAccepted()) {
@@ -468,6 +476,11 @@ public class FolderSyncEngine {
             index++;
             if (!manualTrigger && store.isPaused()) {
                 result.summary = "Paused mid-sync";
+                break;
+            }
+            if (stopCheck != null && stopCheck.shouldStop()) {
+                result.retryRecommended = true;
+                result.summary = "Resuming remaining files in next background batch";
                 break;
             }
 

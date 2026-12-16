@@ -301,13 +301,13 @@ const FolderSyncSection = () => {
               <Clock className="w-3 h-3" /> Interval
             </span>
             <select
-              value={state?.intervalMinutes || 360}
+              value={state?.intervalMinutes || 60}
               onChange={(e) => updateConfig({ intervalMinutes: Number(e.target.value) })}
               className="w-full bg-[#15151f] border border-white/10 rounded-xl px-3 py-2 text-xs text-white focus:outline-none"
             >
               <option value={15}>Every 15 minutes</option>
               <option value={60}>Every 1 hour</option>
-              <option value={360}>Every 6 hours (Gentle)</option>
+              <option value={360}>Every 6 hours</option>
               <option value={1440}>Every 24 hours</option>
             </select>
           </label>

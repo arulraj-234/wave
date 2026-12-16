@@ -19,7 +19,7 @@ const getWebState = () => {
     consentVersion: FOLDER_SYNC_CONSENT_VERSION,
     consentTimestamp: '',
     paused: false,
-    intervalMinutes: 360,
+    intervalMinutes: 60,
     wifiOnly: false,
     chargingOnly: false,
     fileTypes: 'all',

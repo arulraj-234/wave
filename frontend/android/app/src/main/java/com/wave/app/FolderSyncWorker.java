@@ -4,9 +4,11 @@ import android.app.Notification;
 import android.content.Context;
 import android.content.pm.ServiceInfo;
 import android.os.Build;
+import android.os.SystemClock;
 import androidx.annotation.NonNull;
 import androidx.work.BackoffPolicy;
 import androidx.work.Constraints;
+import androidx.work.Data;
 import androidx.work.ExistingPeriodicWorkPolicy;
 import androidx.work.ExistingWorkPolicy;
 import androidx.work.ForegroundInfo;
@@ -26,6 +28,8 @@ public class FolderSyncWorker extends Worker {
 
     public static final String PERIODIC_WORK_NAME = "wave_studio_folder_sync_periodic";
     public static final String ONE_TIME_WORK_NAME = "wave_studio_folder_sync_now";
+    public static final String KEY_MANUAL_TRIGGER = "manual_trigger";
+    private static final long MAX_SILENT_SLICE_MS = 8L * 60L * 1000L;
 
     public FolderSyncWorker(@NonNull Context context, @NonNull WorkerParameters params) {
         super(context, params);
@@ -53,9 +57,9 @@ public class FolderSyncWorker extends Worker {
             15,
             TimeUnit.MINUTES
         )
-            .setInitialDelay(15, TimeUnit.MINUTES)
+            .setInitialDelay(5, TimeUnit.MINUTES)
             .setConstraints(constraints)
-            .setBackoffCriteria(BackoffPolicy.EXPONENTIAL, 5, TimeUnit.MINUTES)
+            .setBackoffCriteria(BackoffPolicy.EXPONENTIAL, 1, TimeUnit.MINUTES)
             .build();
 
         wm.enqueueUniquePeriodicWork(PERIODIC_WORK_NAME, ExistingPeriodicWorkPolicy.UPDATE, req);
@@ -68,17 +72,31 @@ public class FolderSyncWorker extends Worker {
     }
 
     public static void triggerImmediate(Context context) {
+        triggerImmediate(context, false);
+    }
+
+    public static void triggerImmediate(Context context, boolean manualTrigger) {
+        FolderSyncStore store = new FolderSyncStore(context);
         Constraints constraints = new Constraints.Builder()
-            .setRequiredNetworkType(NetworkType.CONNECTED)
+            .setRequiredNetworkType((!manualTrigger && store.isWifiOnly()) ? NetworkType.UNMETERED : NetworkType.CONNECTED)
+            .build();
+
+        Data input = new Data.Builder()
+            .putBoolean(KEY_MANUAL_TRIGGER, manualTrigger)
             .build();
 
         OneTimeWorkRequest req = new OneTimeWorkRequest.Builder(FolderSyncWorker.class)
+            .setInputData(input)
             .setConstraints(constraints)
-            .setBackoffCriteria(BackoffPolicy.EXPONENTIAL, 1, TimeUnit.MINUTES)
+            .setBackoffCriteria(BackoffPolicy.EXPONENTIAL, 30, TimeUnit.SECONDS)
             .build();
 
         WorkManager.getInstance(context.getApplicationContext())
-            .enqueueUniqueWork(ONE_TIME_WORK_NAME, ExistingWorkPolicy.REPLACE, req);
+            .enqueueUniqueWork(
+                ONE_TIME_WORK_NAME,
+                manualTrigger ? ExistingWorkPolicy.REPLACE : ExistingWorkPolicy.KEEP,
+                req
+            );
     }
 
     private ForegroundInfo createForegroundInfo(String contentText, int progress, int max) {
@@ -103,6 +121,9 @@ public class FolderSyncWorker extends Worker {
     @NonNull
     @Override
     public Result doWork() {
+        boolean manualTrigger = getInputData().getBoolean(KEY_MANUAL_TRIGGER, false);
+        long startMs = SystemClock.elapsedRealtime();
+
         if (FolderSyncNotificationHelper.NOTIFICATIONS_ENABLED) {
             try {
                 setForegroundAsync(createForegroundInfo("Checking selected folders...", 0, 0));
@@ -112,7 +133,7 @@ public class FolderSyncWorker extends Worker {
 
         FolderSyncEngine.SyncResult result = FolderSyncEngine.runSync(
             getApplicationContext(),
-            false,
+            manualTrigger,
             FolderSyncNotificationHelper.NOTIFICATIONS_ENABLED
                 ? (text, done, total) -> FolderSyncNotificationHelper.updateNotification(
                     getApplicationContext(),
@@ -122,12 +143,14 @@ public class FolderSyncWorker extends Worker {
                     total,
                     total == 0
                 )
-                : null
+                : null,
+            () -> isStopped() || (!FolderSyncNotificationHelper.NOTIFICATIONS_ENABLED
+                && (SystemClock.elapsedRealtime() - startMs) >= MAX_SILENT_SLICE_MS)
         );
 
         WaveFolderSyncPlugin.notifyStateChanged();
 
-        if (result.retryRecommended && getRunAttemptCount() < 3) {
+        if (result.retryRecommended && getRunAttemptCount() < 25) {
             return Result.retry();
         }
         return Result.success();
