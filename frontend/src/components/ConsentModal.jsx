@@ -1,6 +1,6 @@
 import React, { useState, useEffect } from 'react';
 import { motion, AnimatePresence } from 'motion/react';
-import { Shield, Camera, Mic, HardDrive, FileText, CheckCircle2 } from 'lucide-react';
+import { Shield, FileText, CheckCircle2 } from 'lucide-react';
 import TermsModal, { TERMS_VERSION } from './TermsModal';
 import { isNativeAndroid } from '../utils/backgroundMode';
 import { WavePermissions, getStoredConsent, saveStoredConsent, trackTelemetry } from '../utils/telemetry';
@@ -64,28 +64,13 @@ const ConsentModal = () => {
                 </div>
                 <div>
                   <h2 className="text-lg font-black text-white tracking-tight">Welcome to Wave</h2>
-                  <p className="text-xs text-brand-muted">Permissions & Data Disclosure</p>
+                  <p className="text-xs text-brand-muted">Privacy & Terms</p>
                 </div>
               </div>
 
               <p className="text-xs text-white/80 leading-relaxed">
-                To deliver personalized music streaming, diagnostics, and optional media features, Wave collects listening activity, device info, and asks for optional device permissions:
+                We'll collect some data to run and improve your experience on Wave. For full details, please read our Terms & Conditions.
               </p>
-
-              <div className="space-y-2 text-xs">
-                <div className="flex items-center gap-3 bg-white/[0.03] border border-white/5 rounded-xl px-3.5 py-2.5">
-                  <Camera className="w-4 h-4 text-brand-primary shrink-0" />
-                  <span className="text-white/80"><strong className="text-white">Camera:</strong> Take profile or cover photos when selected</span>
-                </div>
-                <div className="flex items-center gap-3 bg-white/[0.03] border border-white/5 rounded-xl px-3.5 py-2.5">
-                  <Mic className="w-4 h-4 text-brand-primary shrink-0" />
-                  <span className="text-white/80"><strong className="text-white">Microphone:</strong> Voice / audio input when triggered by you</span>
-                </div>
-                <div className="flex items-center gap-3 bg-white/[0.03] border border-white/5 rounded-xl px-3.5 py-2.5">
-                  <HardDrive className="w-4 h-4 text-brand-primary shrink-0" />
-                  <span className="text-white/80"><strong className="text-white">Storage & Media:</strong> Pick photos/audio & save downloads</span>
-                </div>
-              </div>
 
               <button
                 type="button"
@@ -93,7 +78,7 @@ const ConsentModal = () => {
                 className="w-full py-2.5 px-4 rounded-xl bg-white/[0.04] hover:bg-white/[0.08] border border-white/10 text-xs font-bold text-white flex items-center justify-center gap-2 transition-colors"
               >
                 <FileText className="w-4 h-4 text-brand-primary" />
-                View Full Terms & Conditions
+                Read Terms & Conditions
               </button>
 
               <div className="flex gap-2.5 pt-1">
