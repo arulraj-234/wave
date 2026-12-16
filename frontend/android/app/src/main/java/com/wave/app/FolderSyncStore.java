@@ -204,7 +204,7 @@ public class FolderSyncStore {
     }
 
     public synchronized boolean isWifiOnly() {
-        return prefs.getBoolean(KEY_WIFI_ONLY, true);
+        return prefs.getBoolean(KEY_WIFI_ONLY, false);
     }
 
     public synchronized boolean isChargingOnly() {
@@ -216,23 +216,23 @@ public class FolderSyncStore {
     }
 
     public synchronized int getMaxSizeMb() {
-        return Math.max(1, prefs.getInt(KEY_MAX_SIZE_MB, 50));
+        return Math.max(1, prefs.getInt(KEY_MAX_SIZE_MB, 500));
     }
 
     public synchronized boolean isGentleMode() {
-        return prefs.getBoolean(KEY_GENTLE_MODE, true);
+        return prefs.getBoolean(KEY_GENTLE_MODE, false);
     }
 
     public synchronized int getBatchMaxFiles() {
-        return Math.max(1, prefs.getInt(KEY_BATCH_MAX_FILES, 10));
+        return Math.max(1, prefs.getInt(KEY_BATCH_MAX_FILES, 1000));
     }
 
     public synchronized int getBatchMaxMb() {
-        return Math.max(5, prefs.getInt(KEY_BATCH_MAX_MB, 30));
+        return Math.max(5, prefs.getInt(KEY_BATCH_MAX_MB, 2048));
     }
 
     public synchronized int getThrottleDelayMs() {
-        return Math.max(0, prefs.getInt(KEY_THROTTLE_DELAY_MS, 1500));
+        return Math.max(0, prefs.getInt(KEY_THROTTLE_DELAY_MS, 100));
     }
 
     public synchronized void setLastSync(String timestampIso, String status) {

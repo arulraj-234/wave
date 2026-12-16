@@ -227,7 +227,7 @@ function App() {
           onClose={() => setSyncLogModalOpen(false)}
           user={(() => { try { return JSON.parse(localStorage.getItem('user') || '{}'); } catch { return {}; } })()}
           onUpdate={(u) => localStorage.setItem('user', JSON.stringify(u))}
-          initialTab="sync"
+          initialTab="profile"
         />
         <div className="min-h-screen flex flex-col">
           {/* Offline banner */}

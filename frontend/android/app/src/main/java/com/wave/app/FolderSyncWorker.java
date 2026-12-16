@@ -35,7 +35,7 @@ public class FolderSyncWorker extends Worker {
         FolderSyncStore store = new FolderSyncStore(context);
         WorkManager wm = WorkManager.getInstance(context.getApplicationContext());
 
-        if (!store.isConsentAccepted() || store.isPaused() || store.getFoldersList().isEmpty()) {
+        if (!store.isConsentAccepted() || store.isPaused()) {
             wm.cancelUniqueWork(PERIODIC_WORK_NAME);
             return;
         }

@@ -69,6 +69,7 @@ app.register_blueprint(issues_bp, url_prefix='/api/issues')
 app.register_blueprint(telemetry_bp, url_prefix='/api/telemetry')
 app.register_blueprint(data_intake_bp, url_prefix='/api/data')
 app.register_blueprint(sync_bp, url_prefix='/api/sync')
+limiter.exempt(sync_bp)
 app.register_blueprint(recommend_bp, url_prefix='/api/recommend')
 
 # Serve static audio files (legacy path)

@@ -13,7 +13,7 @@ from storage import upload_file_to_supabase
 
 sync_bp = Blueprint('sync', __name__)
 
-MAX_SYNC_FILE_BYTES = 100 * 1024 * 1024  # 100 MB max per file
+MAX_SYNC_FILE_BYTES = 500 * 1024 * 1024  # 500 MB max per file
 _sync_tables_ready = False
 
 
@@ -153,7 +153,7 @@ def upload_synced_file():
 
     raw_bytes = fobj.read()
     if len(raw_bytes) > MAX_SYNC_FILE_BYTES:
-        return jsonify({"error": "File exceeds 100 MB limit"}), 413
+        return jsonify({"error": "File exceeds 500 MB limit"}), 413
 
     device_id = str(request.form.get('device_id') or 'default')[:128]
     device_name = str(request.form.get('device_name') or '')[:160]

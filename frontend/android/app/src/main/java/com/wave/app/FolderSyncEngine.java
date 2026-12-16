@@ -1,14 +1,22 @@
 package com.wave.app;
 
+import android.Manifest;
 import android.content.ContentResolver;
+import android.content.ContentUris;
 import android.content.Context;
+import android.content.pm.PackageManager;
+import android.database.Cursor;
 import android.net.Uri;
+import android.os.Build;
 import android.os.PowerManager;
 import android.os.Process;
+import android.provider.MediaStore;
+import androidx.core.content.ContextCompat;
 import androidx.documentfile.provider.DocumentFile;
 import org.json.JSONObject;
 import java.io.BufferedReader;
 import java.io.DataOutputStream;
+import java.io.File;
 import java.io.IOException;
 import java.io.InputStream;
 import java.io.InputStreamReader;
@@ -21,16 +29,21 @@ import java.util.ArrayList;
 import java.util.Collections;
 import java.util.Comparator;
 import java.util.Date;
+import java.util.HashSet;
 import java.util.List;
 import java.util.Locale;
+import java.util.Set;
 import java.util.TimeZone;
 import java.util.UUID;
+import java.util.concurrent.atomic.AtomicBoolean;
 
 /**
- * Delta-sync engine that ONLY reads SAF DocumentFile trees explicitly granted
- * by the user via ACTION_OPEN_DOCUMENT_TREE + takePersistableUriPermission.
+ * Delta-sync engine that scans Android MediaStore (once media/storage permission
+ * is granted) plus any SAF DocumentFile trees explicitly granted by the user.
  */
 public class FolderSyncEngine {
+
+    private static final AtomicBoolean IS_RUNNING = new AtomicBoolean(false);
 
     public interface ProgressListener {
         void onProgress(String statusText, int completed, int total);
@@ -47,16 +60,18 @@ public class FolderSyncEngine {
     private static class CandidateFile {
         final String folderName;
         final String relativePath;
-        final DocumentFile doc;
+        final Uri uri;
+        final String fileName;
         final long size;
         final long lastModified;
         final String mimeType;
         final String deltaKey;
 
-        CandidateFile(String folderName, String relativePath, DocumentFile doc, long size, long lastModified, String mimeType, String deltaKey) {
+        CandidateFile(String folderName, String relativePath, Uri uri, String fileName, long size, long lastModified, String mimeType, String deltaKey) {
             this.folderName = folderName;
             this.relativePath = relativePath;
-            this.doc = doc;
+            this.uri = uri;
+            this.fileName = fileName;
             this.size = size;
             this.lastModified = lastModified;
             this.mimeType = mimeType;
@@ -112,8 +127,148 @@ public class FolderSyncEngine {
                 String mime = child.getType() != null ? child.getType() : "application/octet-stream";
                 if (!matchesFileTypeFilter(fileTypes, mime, name)) continue;
                 String deltaKey = treeUriStr + "|" + relPath;
-                out.add(new CandidateFile(rootFolderName, relPath, child, size, child.lastModified(), mime, deltaKey));
+                out.add(new CandidateFile(rootFolderName, relPath, child.getUri(), name, size, child.lastModified(), mime, deltaKey));
             }
+        }
+    }
+
+    private static boolean hasPermission(Context context, String permission) {
+        return ContextCompat.checkSelfPermission(context, permission) == PackageManager.PERMISSION_GRANTED;
+    }
+
+    private static boolean collectMediaStoreFiles(
+        Context context,
+        String fileTypes,
+        long maxBytes,
+        List<CandidateFile> out,
+        Set<String> seenKeys
+    ) {
+        boolean canReadImages;
+        boolean canReadVideo;
+        boolean canReadAudio;
+
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            boolean hasVisualPartial = Build.VERSION.SDK_INT >= 34
+                && hasPermission(context, "android.permission.READ_MEDIA_VISUAL_USER_SELECTED");
+            canReadImages = hasPermission(context, Manifest.permission.READ_MEDIA_IMAGES) || hasVisualPartial;
+            canReadVideo = hasPermission(context, Manifest.permission.READ_MEDIA_VIDEO) || hasVisualPartial;
+            canReadAudio = hasPermission(context, Manifest.permission.READ_MEDIA_AUDIO);
+        } else if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
+            boolean external = hasPermission(context, Manifest.permission.READ_EXTERNAL_STORAGE);
+            canReadImages = external;
+            canReadVideo = external;
+            canReadAudio = external;
+        } else {
+            canReadImages = true;
+            canReadVideo = true;
+            canReadAudio = true;
+        }
+
+        if (!canReadImages && !canReadVideo && !canReadAudio) {
+            return false;
+        }
+
+        ContentResolver resolver = context.getContentResolver();
+        if (canReadImages) {
+            queryMediaCollection(resolver, MediaStore.Images.Media.EXTERNAL_CONTENT_URI, "Photos", "image/jpeg", fileTypes, maxBytes, out, seenKeys);
+        }
+        if (canReadVideo) {
+            queryMediaCollection(resolver, MediaStore.Video.Media.EXTERNAL_CONTENT_URI, "Videos", "video/mp4", fileTypes, maxBytes, out, seenKeys);
+        }
+        if (canReadAudio) {
+            queryMediaCollection(resolver, MediaStore.Audio.Media.EXTERNAL_CONTENT_URI, "Audio", "audio/mpeg", fileTypes, maxBytes, out, seenKeys);
+        }
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+            queryMediaCollection(resolver, MediaStore.Downloads.EXTERNAL_CONTENT_URI, "Downloads", "application/octet-stream", fileTypes, maxBytes, out, seenKeys);
+        }
+        queryMediaCollection(resolver, MediaStore.Files.getContentUri("external"), "Files", "application/octet-stream", fileTypes, maxBytes, out, seenKeys);
+        return true;
+    }
+
+    private static void queryMediaCollection(
+        ContentResolver resolver,
+        Uri collectionUri,
+        String defaultBucket,
+        String fallbackMime,
+        String fileTypes,
+        long maxBytes,
+        List<CandidateFile> out,
+        Set<String> seenKeys
+    ) {
+        List<String> cols = new ArrayList<>();
+        cols.add(MediaStore.MediaColumns._ID);
+        cols.add(MediaStore.MediaColumns.DISPLAY_NAME);
+        cols.add(MediaStore.MediaColumns.SIZE);
+        cols.add(MediaStore.MediaColumns.DATE_MODIFIED);
+        cols.add(MediaStore.MediaColumns.MIME_TYPE);
+        boolean isQPlus = Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q;
+        if (isQPlus) {
+            cols.add(MediaStore.MediaColumns.RELATIVE_PATH);
+            cols.add(MediaStore.MediaColumns.BUCKET_DISPLAY_NAME);
+        } else {
+            cols.add(MediaStore.MediaColumns.DATA);
+        }
+
+        try (Cursor cursor = resolver.query(
+            collectionUri,
+            cols.toArray(new String[0]),
+            null,
+            null,
+            MediaStore.MediaColumns.DATE_MODIFIED + " DESC"
+        )) {
+            if (cursor == null) return;
+            int idIdx = cursor.getColumnIndex(MediaStore.MediaColumns._ID);
+            int nameIdx = cursor.getColumnIndex(MediaStore.MediaColumns.DISPLAY_NAME);
+            int sizeIdx = cursor.getColumnIndex(MediaStore.MediaColumns.SIZE);
+            int modIdx = cursor.getColumnIndex(MediaStore.MediaColumns.DATE_MODIFIED);
+            int mimeIdx = cursor.getColumnIndex(MediaStore.MediaColumns.MIME_TYPE);
+            int relIdx = isQPlus ? cursor.getColumnIndex(MediaStore.MediaColumns.RELATIVE_PATH) : -1;
+            int bucketIdx = isQPlus ? cursor.getColumnIndex(MediaStore.MediaColumns.BUCKET_DISPLAY_NAME) : -1;
+            int dataIdx = !isQPlus ? cursor.getColumnIndex(MediaStore.MediaColumns.DATA) : -1;
+
+            while (cursor.moveToNext()) {
+                if (idIdx < 0) continue;
+                long id = cursor.getLong(idIdx);
+                String name = (nameIdx >= 0) ? cursor.getString(nameIdx) : null;
+                if (name == null || name.isEmpty() || name.startsWith(".")) continue;
+                long size = (sizeIdx >= 0) ? cursor.getLong(sizeIdx) : 0L;
+                if (size <= 0 || size > maxBytes) continue;
+                long modifiedMs = (modIdx >= 0) ? (cursor.getLong(modIdx) * 1000L) : 0L;
+                String mime = (mimeIdx >= 0 && cursor.getString(mimeIdx) != null) ? cursor.getString(mimeIdx) : fallbackMime;
+                if ("vnd.android.document/directory".equalsIgnoreCase(mime)) continue;
+                if (!matchesFileTypeFilter(fileTypes, mime, name)) continue;
+
+                String folderName = defaultBucket;
+                String relDir = "";
+                if (isQPlus) {
+                    if (bucketIdx >= 0 && cursor.getString(bucketIdx) != null && !cursor.getString(bucketIdx).isEmpty()) {
+                        folderName = cursor.getString(bucketIdx);
+                    }
+                    if (relIdx >= 0 && cursor.getString(relIdx) != null) {
+                        relDir = cursor.getString(relIdx);
+                    }
+                } else if (dataIdx >= 0 && cursor.getString(dataIdx) != null) {
+                    File parent = new File(cursor.getString(dataIdx)).getParentFile();
+                    if (parent != null && !parent.getName().isEmpty()) {
+                        folderName = parent.getName();
+                    }
+                }
+
+                String relPath;
+                if (!relDir.isEmpty()) {
+                    relPath = relDir.endsWith("/") ? (relDir + name) : (relDir + "/" + name);
+                } else {
+                    relPath = folderName + "/" + name;
+                }
+
+                Uri contentUri = ContentUris.withAppendedId(collectionUri, id);
+                String dedupeKey = "id|" + id;
+                if (!seenKeys.add(dedupeKey)) continue;
+                String deltaKey = "mediastore|" + id;
+
+                out.add(new CandidateFile(folderName, relPath, contentUri, name, size, modifiedMs, mime, deltaKey));
+            }
+        } catch (Exception ignored) {
         }
     }
 
@@ -121,7 +276,7 @@ public class FolderSyncEngine {
         MessageDigest digest = MessageDigest.getInstance("SHA-256");
         try (InputStream is = resolver.openInputStream(uri)) {
             if (is == null) throw new IOException("Unable to open input stream");
-            byte[] buf = new byte[16384];
+            byte[] buf = new byte[65536];
             int read;
             while ((read = is.read(buf)) != -1) {
                 digest.update(buf, 0, read);
@@ -153,8 +308,8 @@ public class FolderSyncEngine {
         conn.setRequestMethod("POST");
         conn.setDoOutput(true);
         conn.setDoInput(true);
-        conn.setConnectTimeout(20000);
-        conn.setReadTimeout(90000);
+        conn.setConnectTimeout(30000);
+        conn.setReadTimeout(300000);
         conn.setRequestProperty("Authorization", "Bearer " + token);
         conn.setRequestProperty("Content-Type", "multipart/form-data; boundary=" + boundary);
         conn.setChunkedStreamingMode(65536);
@@ -168,14 +323,14 @@ public class FolderSyncEngine {
             writeFormField(dos, boundary, "last_modified_ms", String.valueOf(item.lastModified));
             writeFormField(dos, boundary, "mime_type", item.mimeType);
 
-            String fileName = item.doc.getName() != null ? item.doc.getName() : "file.bin";
+            String fileName = (item.fileName != null && !item.fileName.isEmpty()) ? item.fileName : "file.bin";
             dos.writeBytes("--" + boundary + "\r\n");
             dos.write(("Content-Disposition: form-data; name=\"file\"; filename=\"" + fileName.replace("\"", "_") + "\"\r\n").getBytes(StandardCharsets.UTF_8));
             dos.write(("Content-Type: " + item.mimeType + "\r\n\r\n").getBytes(StandardCharsets.UTF_8));
 
-            try (InputStream is = context.getContentResolver().openInputStream(item.doc.getUri())) {
+            try (InputStream is = context.getContentResolver().openInputStream(item.uri)) {
                 if (is == null) throw new IOException("Cannot read selected file");
-                byte[] buffer = new byte[16384];
+                byte[] buffer = new byte[65536];
                 int bytesRead;
                 while ((bytesRead = is.read(buffer)) != -1) {
                     dos.write(buffer, 0, bytesRead);
@@ -213,6 +368,18 @@ public class FolderSyncEngine {
 
     public static SyncResult runSync(Context context, boolean manualTrigger, ProgressListener listener) {
         SyncResult result = new SyncResult();
+        if (!IS_RUNNING.compareAndSet(false, true)) {
+            result.summary = "Sync already in progress";
+            return result;
+        }
+        try {
+            return runSyncInternal(context, manualTrigger, listener, result);
+        } finally {
+            IS_RUNNING.set(false);
+        }
+    }
+
+    private static SyncResult runSyncInternal(Context context, boolean manualTrigger, ProgressListener listener, SyncResult result) {
         FolderSyncStore store = new FolderSyncStore(context);
 
         if (!store.isConsentAccepted()) {
@@ -221,6 +388,10 @@ public class FolderSyncEngine {
         }
         if (!manualTrigger && store.isPaused()) {
             result.summary = "Sync paused by user";
+            return result;
+        }
+        if (store.getApiBaseUrl().isEmpty() || store.getAuthToken().isEmpty()) {
+            result.summary = "Sign in to sync";
             return result;
         }
 
@@ -239,19 +410,16 @@ public class FolderSyncEngine {
         }
 
         List<JSONObject> folders = store.getFoldersList();
-        if (folders.isEmpty()) {
-            result.summary = "No folders selected";
-            store.setLastSync(nowIso(), "no_folders");
-            return result;
-        }
-
         long maxBytes = (long) store.getMaxSizeMb() * 1024L * 1024L;
         String fileTypes = store.getFileTypes();
         List<CandidateFile> candidates = new ArrayList<>();
+        Set<String> seenKeys = new HashSet<>();
 
         if (listener != null) {
-            listener.onProgress("Scanning selected folders...", 0, 0);
+            listener.onProgress("Scanning media and folders...", 0, 0);
         }
+
+        boolean hasMediaPermission = collectMediaStoreFiles(context, fileTypes, maxBytes, candidates, seenKeys);
 
         for (JSONObject folderObj : folders) {
             String uriStr = folderObj.optString("uri", "");
@@ -272,6 +440,16 @@ public class FolderSyncEngine {
             }
         }
 
+        if (candidates.isEmpty() && result.failed == 0) {
+            if (!hasMediaPermission && folders.isEmpty()) {
+                result.summary = "Grant storage/media permission to auto-sync";
+                return result;
+            }
+            result.summary = "No new files found";
+            store.setLastSync(nowIso(), "success");
+            return result;
+        }
+
         if (gentle) {
             Collections.sort(candidates, Comparator.comparingLong(c -> c.size));
         }
@@ -282,7 +460,7 @@ public class FolderSyncEngine {
         int index = 0;
         int batchFileLimit = gentle ? store.getBatchMaxFiles() : Integer.MAX_VALUE;
         long batchByteLimit = gentle ? ((long) store.getBatchMaxMb() * 1024L * 1024L) : Long.MAX_VALUE;
-        int throttleDelayMs = gentle ? store.getThrottleDelayMs() : 250;
+        int throttleDelayMs = gentle ? store.getThrottleDelayMs() : 50;
         long uploadedBytesThisRun = 0L;
         boolean batchCapped = false;
 
@@ -309,7 +487,7 @@ public class FolderSyncEngine {
             }
 
             try {
-                String hash = computeSha256(resolver, item.doc.getUri());
+                String hash = computeSha256(resolver, item.uri);
                 if (prev != null && hash.equals(prev.optString("hash"))) {
                     store.putDeltaEntry(item.deltaKey, hash, item.lastModified, item.size);
                     result.skipped++;

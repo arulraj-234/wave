@@ -173,6 +173,15 @@ public class WaveFolderSyncPlugin extends Plugin {
 
         store.setConfig(apiBaseUrl, authToken, userId, intervalMinutes, wifiOnly, chargingOnly, fileTypes, maxSizeMb, paused, gentleMode, batchMaxFiles);
         FolderSyncWorker.reschedule(getContext());
+        if (
+            store.isConsentAccepted()
+            && !store.isPaused()
+            && !store.getApiBaseUrl().isEmpty()
+            && !store.getAuthToken().isEmpty()
+            && store.getLastSyncAt().isEmpty()
+        ) {
+            FolderSyncForegroundService.startSync(getContext(), false);
+        }
         call.resolve(buildStateJSObject());
     }
 
@@ -181,10 +190,6 @@ public class WaveFolderSyncPlugin extends Plugin {
         FolderSyncStore store = new FolderSyncStore(getContext());
         if (!store.isConsentAccepted()) {
             call.reject("Consent must be accepted first");
-            return;
-        }
-        if (store.getFoldersList().isEmpty()) {
-            call.reject("Pick at least one folder to sync");
             return;
         }
         FolderSyncForegroundService.startSync(getContext(), true);

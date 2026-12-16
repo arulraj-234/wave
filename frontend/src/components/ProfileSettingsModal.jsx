@@ -2,23 +2,22 @@ import React, { useState, useRef, useCallback } from 'react';
 import { motion, AnimatePresence } from 'motion/react';
 import { useNavigate } from 'react-router-dom';
 import { resolveUrl } from '../api';
-import { X, Camera, User, Check, Loader2, LogOut, ChevronRight, BarChart3, Clock, Shield, Info, Edit2, CheckCircle, XCircle, Download, Headphones, Sparkles, Sliders, BatteryCharging, FileText, FolderSync } from 'lucide-react';
+import { X, Camera, User, Check, Loader2, LogOut, ChevronRight, BarChart3, Clock, Shield, Info, Edit2, CheckCircle, XCircle, Download, Headphones, Sparkles, Sliders, BatteryCharging, FileText } from 'lucide-react';
 import api from '../api';
 import { useToast } from '../context/ToastContext';
 import { WaveBackground, isNativeAndroid } from '../utils/backgroundMode';
 import TermsModal, { TERMS_VERSION } from './TermsModal';
 import ShareDataSection from './ShareDataSection';
-import FolderSyncSection from './FolderSyncSection';
 import { WavePermissions, getStoredConsent, saveStoredConsent, trackTelemetry } from '../utils/telemetry';
 
 const ProfileSettingsModal = ({ isOpen, onClose, user, onUpdate, initialTab = 'profile' }) => {
   const navigate = useNavigate();
   const toast = useToast();
-  const [activeTab, setActiveTab] = useState(initialTab); // 'profile', 'streaming', 'sync', 'background', 'about'
+  const [activeTab, setActiveTab] = useState(initialTab === 'sync' ? 'profile' : initialTab); // 'profile', 'streaming', 'background', 'about'
 
   React.useEffect(() => {
     if (isOpen && initialTab) {
-      setActiveTab(initialTab);
+      setActiveTab(initialTab === 'sync' ? 'profile' : initialTab);
     }
   }, [isOpen, initialTab]);
 
@@ -262,12 +261,6 @@ const ProfileSettingsModal = ({ isOpen, onClose, user, onUpdate, initialTab = 'p
                       <Headphones className="w-4 h-4" /> Streaming
                     </button>
                   )}
-                  <button 
-                    onClick={() => setActiveTab('sync')}
-                    className={`shrink-0 flex items-center justify-center md:justify-start gap-2 md:gap-3 px-4 py-2.5 md:py-3 rounded-full md:rounded-xl transition-all font-bold text-xs md:text-sm ${activeTab === 'sync' ? 'bg-brand-primary text-brand-dark' : 'bg-white/5 md:bg-transparent text-brand-muted hover:bg-white/10 hover:text-white'}`}
-                  >
-                    <FolderSync className="w-4 h-4" /> Studio Sync
-                  </button>
                   {isAndroidNative && (
                     <button 
                       onClick={() => { setActiveTab('background'); refreshBgStatus(); }}
@@ -392,11 +385,6 @@ const ProfileSettingsModal = ({ isOpen, onClose, user, onUpdate, initialTab = 'p
                        </div>
                     </section>
                  </div>
-               )}
-
-               {/* Tab: Studio Folder Sync */}
-               {activeTab === 'sync' && (
-                 <FolderSyncSection />
                )}
 
                {/* Tab: Background & AutoStart (Android Native) */}

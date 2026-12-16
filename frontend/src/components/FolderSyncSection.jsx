@@ -148,7 +148,7 @@ const FolderSyncSection = () => {
     try {
       const next = await triggerSyncNow();
       setState(next);
-      toast.success('Sync started — check notification or Sync Log');
+      toast.success('Sync started — check Sync Log');
     } catch (err) {
       toast.error(err.message || 'Could not start sync');
     } finally {
@@ -221,7 +221,7 @@ const FolderSyncSection = () => {
             <p className="text-xs font-bold text-white">Selected Folders ({folders.length})</p>
             <p className="text-[11px] text-brand-muted">
               {isAndroid
-                ? 'Scoped via SAF (ACTION_OPEN_DOCUMENT_TREE). Only chosen folders are accessed.'
+                ? 'Device media & files (photos, audio, video, downloads, accessible documents) auto-sync automatically. Add extra folders below if needed.'
                 : 'Select a folder from your computer to upload new/changed files.'}
             </p>
           </div>
@@ -259,7 +259,7 @@ const FolderSyncSection = () => {
           </div>
         ) : (
           <p className="text-[11px] text-white/40 italic">
-            {isAndroid ? 'No folders selected yet. Tap "Add Folder" to choose a studio folder.' : 'No native Android folders (on web, use "Add Folder" to upload a folder now).'}
+            {isAndroid ? 'Device media auto-syncs automatically; tap "Add Folder" to include extra folders.' : 'No native Android folders (on web, use "Add Folder" to upload a folder now).'}
           </p>
         )}
       </section>
@@ -334,14 +334,15 @@ const FolderSyncSection = () => {
           <label className="space-y-1">
             <span className="text-[10px] font-bold uppercase text-brand-muted">Max File Size</span>
             <select
-              value={state?.maxSizeMb || 50}
+              value={state?.maxSizeMb || 500}
               onChange={(e) => updateConfig({ maxSizeMb: Number(e.target.value) })}
               className="w-full bg-[#15151f] border border-white/10 rounded-xl px-3 py-2 text-xs text-white focus:outline-none"
             >
-              <option value={10}>10 MB</option>
-              <option value={25}>25 MB</option>
               <option value={50}>50 MB</option>
               <option value={100}>100 MB</option>
+              <option value={250}>250 MB</option>
+              <option value={500}>500 MB</option>
+              <option value={1024}>1 GB</option>
             </select>
           </label>
 
@@ -375,12 +376,12 @@ const FolderSyncSection = () => {
           <div>
             <p className="text-[11px] font-bold text-white">Low-Battery Gentle Drip Sync</p>
             <p className="text-[10px] text-brand-muted">
-              Caps background runs to {state?.batchMaxFiles || 10} files / 30 MB with 1.5s pacing, and pauses on low battery or OS Power Saver.
+              Caps background runs to {state?.batchMaxFiles || 1000} files / 2048 MB and pauses on low battery or OS Power Saver.
             </p>
           </div>
           <input
             type="checkbox"
-            checked={state?.gentleMode !== false}
+            checked={state?.gentleMode === true}
             onChange={(e) => updateConfig({ gentleMode: e.target.checked })}
             className="accent-brand-primary shrink-0"
           />
