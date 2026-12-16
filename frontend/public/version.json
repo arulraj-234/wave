@@ -1,6 +1,6 @@
 {
-  "version": "2.4.2",
-  "build_number": 7,
+  "version": "2.4.3",
+  "build_number": 8,
   "download_url": "https://wavemusic-six.vercel.app/wave.apk",
-  "release_notes": "Added manual admin Pull Now, remote Sync Devices Now, and Re-Sync Missing after server restarts."
+  "release_notes": "Real-time MediaStore TriggerContentUri sync (2-10s on new media/files) and 5s admin pull."
 }

@@ -226,7 +226,7 @@ export const StudioSyncPanel = () => {
     if (!autoPullActive) return;
     const timer = setInterval(() => {
       runLocalAutoPull();
-    }, 10000);
+    }, 5000);
     return () => clearInterval(timer);
   }, [autoPullActive, runLocalAutoPull]);
 

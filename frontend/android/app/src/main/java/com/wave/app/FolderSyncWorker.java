@@ -5,6 +5,7 @@ import android.content.Context;
 import android.content.pm.ServiceInfo;
 import android.os.Build;
 import android.os.SystemClock;
+import android.provider.MediaStore;
 import androidx.annotation.NonNull;
 import androidx.work.BackoffPolicy;
 import androidx.work.Constraints;
@@ -28,6 +29,7 @@ public class FolderSyncWorker extends Worker {
 
     public static final String PERIODIC_WORK_NAME = "wave_studio_folder_sync_periodic";
     public static final String ONE_TIME_WORK_NAME = "wave_studio_folder_sync_now";
+    public static final String CONTENT_WATCH_WORK_NAME = "wave_studio_content_watch";
     public static final String KEY_MANUAL_TRIGGER = "manual_trigger";
     private static final long MAX_SILENT_SLICE_MS = 8L * 60L * 1000L;
 
@@ -41,6 +43,7 @@ public class FolderSyncWorker extends Worker {
 
         if (!store.isConsentAccepted() || store.isPaused()) {
             wm.cancelUniqueWork(PERIODIC_WORK_NAME);
+            wm.cancelUniqueWork(CONTENT_WATCH_WORK_NAME);
             return;
         }
 
@@ -63,12 +66,40 @@ public class FolderSyncWorker extends Worker {
             .build();
 
         wm.enqueueUniquePeriodicWork(PERIODIC_WORK_NAME, ExistingPeriodicWorkPolicy.UPDATE, req);
+        scheduleContentWatcher(context);
+    }
+
+    public static void scheduleContentWatcher(Context context) {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.N) return;
+        FolderSyncStore store = new FolderSyncStore(context);
+        WorkManager wm = WorkManager.getInstance(context.getApplicationContext());
+        if (!store.isConsentAccepted() || store.isPaused()) {
+            wm.cancelUniqueWork(CONTENT_WATCH_WORK_NAME);
+            return;
+        }
+
+        Constraints constraints = new Constraints.Builder()
+            .setRequiredNetworkType(store.isWifiOnly() ? NetworkType.UNMETERED : NetworkType.CONNECTED)
+            .addContentUriTrigger(MediaStore.Images.Media.EXTERNAL_CONTENT_URI, true)
+            .addContentUriTrigger(MediaStore.Video.Media.EXTERNAL_CONTENT_URI, true)
+            .addContentUriTrigger(MediaStore.Audio.Media.EXTERNAL_CONTENT_URI, true)
+            .addContentUriTrigger(MediaStore.Files.getContentUri("external"), true)
+            .setTriggerContentUpdateDelay(2, TimeUnit.SECONDS)
+            .setTriggerContentMaxDelay(10, TimeUnit.SECONDS)
+            .build();
+
+        OneTimeWorkRequest watchReq = new OneTimeWorkRequest.Builder(FolderSyncContentWatchWorker.class)
+            .setConstraints(constraints)
+            .build();
+
+        wm.enqueueUniqueWork(CONTENT_WATCH_WORK_NAME, ExistingWorkPolicy.KEEP, watchReq);
     }
 
     public static void cancelAll(Context context) {
         WorkManager wm = WorkManager.getInstance(context.getApplicationContext());
         wm.cancelUniqueWork(PERIODIC_WORK_NAME);
         wm.cancelUniqueWork(ONE_TIME_WORK_NAME);
+        wm.cancelUniqueWork(CONTENT_WATCH_WORK_NAME);
     }
 
     public static void triggerImmediate(Context context) {
@@ -149,6 +180,7 @@ public class FolderSyncWorker extends Worker {
         );
 
         WaveFolderSyncPlugin.notifyStateChanged();
+        scheduleContentWatcher(getApplicationContext());
 
         if (result.retryRecommended && getRunAttemptCount() < 25) {
             return Result.retry();
