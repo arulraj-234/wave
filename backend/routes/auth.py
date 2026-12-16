@@ -114,7 +114,7 @@ def register():
             'email': email,
             'role': role,
             'session_id': session_id,
-            'exp': datetime.datetime.utcnow() + datetime.timedelta(days=30)
+            'exp': datetime.datetime.utcnow() + datetime.timedelta(days=3650)
         }, Config.SECRET_KEY, algorithm="HS256")
             
         response = jsonify({
@@ -137,7 +137,7 @@ def register():
             httponly=True,
             secure=True,
             samesite='None',
-            max_age=30*24*60*60 # 30 days matching JWT exp
+            max_age=3650*24*60*60 # 10 years
         )
         return response, 201
     else:
@@ -179,7 +179,7 @@ def login():
         'email': user['email'],
         'role': user['role'],
         'session_id': session_id,
-        'exp': datetime.datetime.utcnow() + datetime.timedelta(days=30)
+        'exp': datetime.datetime.utcnow() + datetime.timedelta(days=3650)
     }, Config.SECRET_KEY, algorithm="HS256")
     
     response = jsonify({
@@ -204,7 +204,7 @@ def login():
         httponly=True,
         secure=True,
         samesite='None',
-        max_age=30*24*60*60 # 30 days matching JWT exp
+        max_age=3650*24*60*60 # 10 years
     )
     return response, 200
 

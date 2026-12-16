@@ -91,7 +91,7 @@ public class FolderSyncStore {
             .putBoolean(KEY_CONSENT_ACCEPTED, accepted)
             .putString(KEY_CONSENT_VERSION, version != null ? version : "1.0")
             .putString(KEY_CONSENT_TIMESTAMP, timestampIso != null ? timestampIso : "")
-            .apply();
+            .commit();
     }
 
     public synchronized boolean isConsentAccepted() {
@@ -207,7 +207,7 @@ public class FolderSyncStore {
         if (batchMaxFiles != null && batchMaxFiles > 0) {
             ed.putInt(KEY_BATCH_MAX_FILES, batchMaxFiles);
         }
-        ed.apply();
+        ed.commit();
     }
 
     public synchronized String getApiBaseUrl() {
@@ -224,7 +224,7 @@ public class FolderSyncStore {
 
     public synchronized void setUserJson(String userJson) {
         if (userJson != null && !userJson.trim().isEmpty()) {
-            prefs.edit().putString(KEY_USER_JSON, userJson).apply();
+            prefs.edit().putString(KEY_USER_JSON, userJson).commit();
         }
     }
 
@@ -237,7 +237,7 @@ public class FolderSyncStore {
             .remove(KEY_AUTH_TOKEN)
             .remove(KEY_USER_ID)
             .remove(KEY_USER_JSON)
-            .apply();
+            .commit();
     }
 
     public synchronized int getIntervalMinutes() {

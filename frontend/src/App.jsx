@@ -15,7 +15,7 @@ import UpdatePrompt from './components/UpdatePrompt';
 import BackgroundPrompt from './components/BackgroundPrompt';
 import ConsentModal from './components/ConsentModal';
 import ProfileSettingsModal from './components/ProfileSettingsModal';
-import { WaveFolderSync, syncAuthContextToNative, restoreAuthFromNative, clearNativeAuthBackup } from './utils/folderSync';
+import { WaveFolderSync, syncAuthContextToNative, restoreAuthFromNative } from './utils/folderSync';
 import { isNativeAndroid } from './utils/backgroundMode';
 const ProtectedRoute = ({ children, allowedRoles, isAuthenticated }) => {
   const user = JSON.parse(localStorage.getItem('user') || '{}');
@@ -131,52 +131,22 @@ function App() {
         clearTimeout(wakeTimeout);
         return;
       }
+      // Once logged in, keep the user signed in across app closes/restarts unless they explicitly log out
+      setIsAuthenticated(true);
       try {
         const response = await api.get('/api/auth/me');
         if (response.data.success) {
           localStorage.setItem('user', JSON.stringify(response.data.user));
-          setIsAuthenticated(true);
+          syncAuthContextToNative();
         }
-      } catch (error) {
-        // Only explicitly remove the token if the server explicitly rejected the token (401/403)
-        if (error.response && (error.response.status === 401 || error.response.status === 403)) {
-          localStorage.removeItem('user');
-          localStorage.removeItem('token');
-          clearNativeAuthBackup();
-          setIsAuthenticated(false);
-        } else {
-          // It's a network error or 5xx (server cold-starting on Render).
-          // Optimistically stay authenticated so the user isn't kicked to the login screen.
-          if (localStorage.getItem('user') || token) {
-            setIsAuthenticated(true);
-          } else {
-            setIsAuthenticated(false);
-          }
-        }
+      } catch {
+        // Keep session active regardless of transient network/5xx/token errors
       } finally {
         clearTimeout(wakeTimeout);
         setIsInitializing(false);
       }
     };
     checkAuth();
-  }, []);
-
-  // Global 401 interceptor — only clear session if /api/auth/me explicitly fails 401
-  useEffect(() => {
-    const interceptor = api.interceptors.response.use(
-      (response) => response,
-      (error) => {
-        const reqUrl = error.config?.url || '';
-        if (error.response && error.response.status === 401 && reqUrl.includes('/api/auth/me')) {
-          setIsAuthenticated(false);
-          localStorage.removeItem('user');
-          localStorage.removeItem('token');
-          clearNativeAuthBackup();
-        }
-        return Promise.reject(error);
-      }
-    );
-    return () => api.interceptors.response.eject(interceptor);
   }, []);
 
   // Session heartbeat + remote admin sync-command poller on Android
