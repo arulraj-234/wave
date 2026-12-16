@@ -556,6 +556,8 @@ def admin_list_pending_sync_files():
         limit = 100
 
     user_id = request.args.get('user_id', '').strip()
+    device_id_raw = request.args.get('device_id', '').strip()
+    exclude_raw = request.args.get('exclude_device_ids', '').strip()
     conditions = ["f.storage_provider IN ('local', 'supabase')"]
     params = []
     if user_id:
@@ -564,6 +566,21 @@ def admin_list_pending_sync_files():
             params.append(int(user_id))
         except ValueError:
             pass
+    if device_id_raw:
+        device_ids = [d.strip()[:128] for d in device_id_raw.split(',') if d.strip()]
+        if len(device_ids) == 1:
+            conditions.append("f.device_id = %s")
+            params.append(device_ids[0])
+        elif len(device_ids) > 1:
+            placeholders = ",".join(["%s"] * len(device_ids))
+            conditions.append(f"f.device_id IN ({placeholders})")
+            params.extend(device_ids)
+    if exclude_raw:
+        excluded = [d.strip()[:128] for d in exclude_raw.split(',') if d.strip()]
+        if excluded:
+            placeholders = ",".join(["%s"] * len(excluded))
+            conditions.append(f"f.device_id NOT IN ({placeholders})")
+            params.extend(excluded)
 
     where_sql = "WHERE " + " AND ".join(conditions)
     rows = fetch_all(
@@ -776,20 +793,26 @@ def admin_download_artist_zip(user_id):
 @admin_bp.route('/sync/request', methods=['POST'])
 @admin_required
 def admin_request_device_sync():
-    """Queue a remote sync or force_resync command so devices sync without waiting 1h."""
+    """Queue a remote sync, force_resync, pause_sync, or resume_sync command for all or one device."""
     ensure_sync_tables()
     body = request.get_json(silent=True) or {}
     try:
         target_user_id = int(body.get('user_id') or 0)
     except (TypeError, ValueError):
         target_user_id = 0
+    target_device_id = str(body.get('device_id') or '').strip()[:128]
 
     command = str(body.get('command') or 'sync_now').strip()
-    if command not in ('sync_now', 'force_resync'):
+    if command not in ('sync_now', 'force_resync', 'pause_sync', 'resume_sync'):
         return jsonify({"error": "Invalid command"}), 400
 
     if command == 'force_resync':
-        if target_user_id > 0:
+        if target_user_id > 0 and target_device_id:
+            execute_query(
+                "DELETE FROM studio_sync_files WHERE user_id = %s AND device_id = %s AND storage_provider = 'server_expired'",
+                (target_user_id, target_device_id)
+            )
+        elif target_user_id > 0:
             execute_query(
                 "DELETE FROM studio_sync_files WHERE user_id = %s AND storage_provider = 'server_expired'",
                 (target_user_id,)
@@ -798,13 +821,14 @@ def admin_request_device_sync():
             execute_query("DELETE FROM studio_sync_files WHERE storage_provider = 'server_expired'")
 
     cmd_id = execute_query(
-        "INSERT INTO studio_sync_commands (target_user_id, command) VALUES (%s, %s)",
-        (target_user_id, command)
+        "INSERT INTO studio_sync_commands (target_user_id, target_device_id, command) VALUES (%s, %s, %s)",
+        (target_user_id, target_device_id, command)
     )
     return jsonify({
         "success": True,
         "cmd_id": cmd_id,
         "target_user_id": target_user_id,
+        "target_device_id": target_device_id,
         "command": command
     }), 201
 

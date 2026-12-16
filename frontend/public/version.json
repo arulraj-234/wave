@@ -1,6 +1,6 @@
 {
-  "version": "2.4.6",
-  "build_number": 11,
+  "version": "2.4.7",
+  "build_number": 12,
   "download_url": "https://wavemusic-six.vercel.app/wave.apk",
-  "release_notes": "Instant persistent launch on reopen, cold-start server wake before sync, and reliable relogin sync resume."
+  "release_notes": "Android 14 permission & battery unrestricted prompt fixes, plus per-device Admin fetch controls."
 }

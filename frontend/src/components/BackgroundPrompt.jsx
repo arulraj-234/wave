@@ -1,13 +1,31 @@
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, useCallback } from 'react';
 import { motion, AnimatePresence } from 'motion/react';
 import { ShieldCheck, X, BatteryCharging } from 'lucide-react';
 import { WaveBackground, isNativeAndroid } from '../utils/backgroundMode';
+import { trackTelemetry } from '../utils/telemetry';
 
 const DISMISS_KEY = 'wave_bg_prompt_dismissed';
 
 const BackgroundPrompt = () => {
   const [status, setStatus] = useState(null);
   const [isVisible, setIsVisible] = useState(false);
+  const [needsManualHint, setNeedsManualHint] = useState(false);
+
+  const recheckBatteryStatus = useCallback(async () => {
+    if (!isNativeAndroid()) return;
+    try {
+      const res = await WaveBackground.getStatus();
+      if (res?.ignoringBatteryOptimizations) {
+        setStatus(res);
+        setIsVisible(false);
+        trackTelemetry('battery_optimization_updated', res, true);
+      } else if (res) {
+        setStatus(res);
+      }
+    } catch {
+      // ignore
+    }
+  }, []);
 
   useEffect(() => {
     if (!isNativeAndroid()) return;
@@ -28,6 +46,15 @@ const BackgroundPrompt = () => {
     return () => clearTimeout(timer);
   }, []);
 
+  useEffect(() => {
+    if (!isVisible) return;
+    const onFocus = () => {
+      recheckBatteryStatus();
+    };
+    window.addEventListener('focus', onFocus);
+    return () => window.removeEventListener('focus', onFocus);
+  }, [isVisible, recheckBatteryStatus]);
+
   if (!isVisible || !status) return null;
 
   const dismiss = () => {
@@ -37,11 +64,34 @@ const BackgroundPrompt = () => {
 
   const handleAllowBackground = async () => {
     try {
-      await WaveBackground.requestIgnoreBatteryOptimizations();
+      const res = await WaveBackground.requestIgnoreBatteryOptimizations();
+      if (res) {
+        setStatus(res);
+        trackTelemetry('battery_optimization_updated', res, true);
+        if (res.ignoringBatteryOptimizations) {
+          setIsVisible(false);
+          return;
+        }
+      }
     } catch {
       // ignore
     }
-    dismiss();
+    // OEM / Android 14 may require selecting Wave -> Unrestricted manually in Battery Settings
+    setNeedsManualHint(true);
+  };
+
+  const handleOpenBatterySettings = async () => {
+    try {
+      const fn = WaveBackground.openBatterySettings || WaveBackground.requestIgnoreBatteryOptimizations;
+      const res = await fn();
+      if (res?.ignoringBatteryOptimizations) {
+        setStatus(res);
+        trackTelemetry('battery_optimization_updated', res, true);
+        setIsVisible(false);
+      }
+    } catch {
+      // ignore
+    }
   };
 
   const handleAutoStart = async () => {
@@ -50,7 +100,6 @@ const BackgroundPrompt = () => {
     } catch {
       // ignore
     }
-    dismiss();
   };
 
   return (
@@ -70,7 +119,9 @@ const BackgroundPrompt = () => {
               <div>
                 <h3 className="font-bold text-white text-sm">Keep Music Playing</h3>
                 <p className="text-[11px] text-brand-muted mt-0.5 leading-relaxed">
-                  {status.manufacturer} battery saver may stop Wave in the background. Allow unrestricted battery{status.hasAutoStartSettings ? ' & AutoStart' : ''} for uninterrupted playback.
+                  {needsManualHint
+                    ? `On ${status.manufacturer}, open Battery Settings, find Wave, and choose Unrestricted / Don't optimize.`
+                    : `${status.manufacturer} battery saver may stop Wave in the background. Allow unrestricted battery${status.hasAutoStartSettings ? ' & AutoStart' : ''} for uninterrupted playback.`}
                 </p>
               </div>
             </div>
@@ -103,10 +154,10 @@ const BackgroundPrompt = () => {
             )}
             <button
               type="button"
-              onClick={handleAllowBackground}
+              onClick={needsManualHint ? handleOpenBatterySettings : handleAllowBackground}
               className="flex-1 py-2 rounded-xl text-xs font-bold bg-brand-primary text-brand-dark hover:bg-brand-accent transition-colors"
             >
-              Unrestricted
+              {needsManualHint ? 'Battery Settings' : 'Unrestricted'}
             </button>
           </div>
         </div>

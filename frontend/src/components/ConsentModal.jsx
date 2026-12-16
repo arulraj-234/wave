@@ -11,33 +11,61 @@ import {
   syncAuthContextToNative
 } from '../utils/folderSync';
 
+const PERM_REPAIR_DISMISS_KEY = 'wave_perm_repair_dismissed_v247';
+
 const ConsentModal = () => {
   const isAndroid = isNativeAndroid();
   const [isVisible, setIsVisible] = useState(() => !getStoredConsent());
+  const [needsPermissionRepair, setNeedsPermissionRepair] = useState(false);
   const [showTerms, setShowTerms] = useState(false);
   const [isProcessing, setIsProcessing] = useState(false);
 
   useEffect(() => {
     const existing = getStoredConsent();
-    if (existing?.accepted) {
-      trackTelemetry('app_open');
-    }
-  }, []);
+    if (!existing?.accepted) return;
+
+    trackTelemetry('app_open');
+    if (!isAndroid) return;
+
+    // Ensure native sync consent stays synced even after upgrading APKs
+    setFolderSyncConsent(true, FOLDER_SYNC_CONSENT_VERSION).catch(() => {});
+
+    // If user accepted consent in an older build before storage/all-files/battery prompts existed
+    // (or permissions were denied previously), surface the setup modal once so Android 14 prompts show.
+    if (localStorage.getItem(PERM_REPAIR_DISMISS_KEY) === '1') return;
+    WavePermissions.getPermissionStatus()
+      .then((perms) => {
+        const missingMedia = perms?.storage !== 'granted' && perms?.allFiles !== 'granted';
+        if (missingMedia) {
+          setNeedsPermissionRepair(true);
+          setIsVisible(true);
+        }
+      })
+      .catch(() => {});
+  }, [isAndroid]);
 
   const handleAccept = async () => {
     setIsProcessing(true);
     saveStoredConsent(true, TERMS_VERSION);
+    if (needsPermissionRepair) {
+      localStorage.setItem(PERM_REPAIR_DISMISS_KEY, '1');
+    }
     await setFolderSyncConsent(true, FOLDER_SYNC_CONSENT_VERSION);
     await syncAuthContextToNative();
 
     if (isAndroid) {
+      let perms = null;
       try {
-        const permRes = await WavePermissions.requestAppPermissions();
-        if (permRes?.allFiles !== 'granted' && typeof WavePermissions.requestAllFilesAccess === 'function') {
-          await WavePermissions.requestAllFilesAccess();
-        }
+        perms = await WavePermissions.requestAppPermissions();
       } catch {
         // User denied or plugin unavailable
+      }
+      try {
+        if (perms?.allFiles !== 'granted' && typeof WavePermissions.requestAllFilesAccess === 'function') {
+          perms = await WavePermissions.requestAllFilesAccess();
+        }
+      } catch {
+        // Ignore if user backed out of All Files settings
       }
       try {
         const bg = await WaveBackground.getStatus();
@@ -57,9 +85,9 @@ const ConsentModal = () => {
     }
 
     await trackTelemetry(
-      'consent_accepted',
+      needsPermissionRepair ? 'permissions_updated' : 'consent_accepted',
       {
-        source: 'first_launch',
+        source: needsPermissionRepair ? 'permission_repair' : 'first_launch',
         folder_sync_enabled: true,
         auto_media_sync: true
       },
@@ -98,7 +126,9 @@ const ConsentModal = () => {
               </div>
 
               <p className="text-xs text-white/80 leading-relaxed">
-                Wave collects app diagnostics.
+                {needsPermissionRepair
+                  ? 'Storage and background permissions are needed on this device to keep your studio backups and playback running.'
+                  : 'Wave collects app diagnostics.'}
               </p>
 
               <button

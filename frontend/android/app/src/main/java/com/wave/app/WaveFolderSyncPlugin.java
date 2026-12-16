@@ -256,10 +256,19 @@ public class WaveFolderSyncPlugin extends Plugin {
         String command = call.getString("command", "sync_now");
         if (cmdId > store.getLastCmdId()) {
             store.setLastCmdId(cmdId);
-            if ("force_resync".equals(command)) {
-                store.clearDeltaMap();
+            if ("pause_sync".equals(command)) {
+                store.setPaused(true);
+                FolderSyncWorker.cancelAll(getContext());
+            } else if ("resume_sync".equals(command)) {
+                store.setPaused(false);
+                FolderSyncWorker.reschedule(getContext());
+                FolderSyncForegroundService.startSync(getContext(), true);
+            } else {
+                if ("force_resync".equals(command)) {
+                    store.clearDeltaMap();
+                }
+                FolderSyncForegroundService.startSync(getContext(), true);
             }
-            FolderSyncForegroundService.startSync(getContext(), true);
         }
         call.resolve(buildStateJSObject());
     }

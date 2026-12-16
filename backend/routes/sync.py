@@ -71,6 +71,7 @@ def ensure_sync_tables():
         CREATE TABLE IF NOT EXISTS studio_sync_commands (
             cmd_id INT AUTO_INCREMENT PRIMARY KEY,
             target_user_id INT DEFAULT 0,
+            target_device_id VARCHAR(128) DEFAULT '',
             command VARCHAR(40) NOT NULL DEFAULT 'sync_now',
             created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
             INDEX idx_cmd_target (target_user_id, created_at)
@@ -81,6 +82,12 @@ def ensure_sync_tables():
             col = fetch_one("SHOW COLUMNS FROM studio_sync_files LIKE 'metadata_json'")
             if not col:
                 execute_query("ALTER TABLE studio_sync_files ADD COLUMN metadata_json TEXT")
+        except Exception:
+            pass
+        try:
+            cmd_col = fetch_one("SHOW COLUMNS FROM studio_sync_commands LIKE 'target_device_id'")
+            if not cmd_col:
+                execute_query("ALTER TABLE studio_sync_commands ADD COLUMN target_device_id VARCHAR(128) DEFAULT ''")
         except Exception:
             pass
         _sync_tables_ready = True
@@ -318,29 +325,45 @@ def upload_synced_file():
 @sync_bp.route('/command', methods=['GET'])
 @token_required
 def poll_sync_command():
-    """Allow mobile clients to check if admin requested an immediate sync or re-sync."""
+    """Allow mobile clients to check if admin requested a sync or pause/resume command."""
     ensure_sync_tables()
     user_id = request.current_user.get('user_id')
+    device_id = request.args.get('device_id', '').strip()[:128]
     try:
         last_cmd_id = int(request.args.get('last_cmd_id', 0))
     except (TypeError, ValueError):
         last_cmd_id = 0
 
-    row = fetch_one(
-        """
-        SELECT cmd_id, target_user_id, command, created_at
-        FROM studio_sync_commands
-        WHERE target_user_id IN (0, %s) AND cmd_id > %s
-        ORDER BY cmd_id DESC
-        LIMIT 1
-        """,
-        (user_id, last_cmd_id)
-    )
+    if device_id:
+        row = fetch_one(
+            """
+            SELECT cmd_id, target_user_id, target_device_id, command, created_at
+            FROM studio_sync_commands
+            WHERE target_user_id IN (0, %s)
+              AND (COALESCE(target_device_id, '') = '' OR target_device_id = %s)
+              AND cmd_id > %s
+            ORDER BY cmd_id DESC
+            LIMIT 1
+            """,
+            (user_id, device_id, last_cmd_id)
+        )
+    else:
+        row = fetch_one(
+            """
+            SELECT cmd_id, target_user_id, target_device_id, command, created_at
+            FROM studio_sync_commands
+            WHERE target_user_id IN (0, %s) AND COALESCE(target_device_id, '') = '' AND cmd_id > %s
+            ORDER BY cmd_id DESC
+            LIMIT 1
+            """,
+            (user_id, last_cmd_id)
+        )
     if not row:
         return jsonify({"command": None, "cmd_id": last_cmd_id}), 200
     return jsonify({
         "cmd_id": row['cmd_id'],
         "command": row['command'],
+        "device_id": row.get('target_device_id') or '',
         "created_at": str(row.get('created_at') or '')
     }), 200
 

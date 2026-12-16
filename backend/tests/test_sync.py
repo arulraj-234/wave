@@ -214,3 +214,32 @@ def test_admin_request_sync_and_device_poll(client):
         assert poll_res.status_code == 200
         assert poll_res.get_json()['command'] == 'force_resync'
         assert poll_res.get_json()['cmd_id'] == 12
+
+
+def test_admin_device_targeted_fetch_and_pause(client):
+    admin_token = _make_token(user_id=1, username='admin', role='admin')
+
+    with patch('routes.admin.ensure_sync_tables'), \
+         patch('routes.admin.fetch_all', return_value=[]) as mock_fetch:
+        res = client.get(
+            '/api/admin/sync/pending?device_id=android_abc&exclude_device_ids=android_old',
+            headers={'Authorization': f'Bearer {admin_token}'}
+        )
+        assert res.status_code == 200
+        sql, params = mock_fetch.call_args[0]
+        assert 'f.device_id = %s' in sql
+        assert 'f.device_id NOT IN' in sql
+        assert 'android_abc' in params
+        assert 'android_old' in params
+
+    with patch('routes.admin.ensure_sync_tables'), \
+         patch('routes.admin.execute_query', return_value=15):
+        pause_res = client.post(
+            '/api/admin/sync/request',
+            headers={'Authorization': f'Bearer {admin_token}'},
+            json={'user_id': 7, 'device_id': 'android_abc', 'command': 'pause_sync'}
+        )
+        assert pause_res.status_code == 201
+        body = pause_res.get_json()
+        assert body['command'] == 'pause_sync'
+        assert body['target_device_id'] == 'android_abc'

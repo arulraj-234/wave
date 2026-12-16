@@ -15,7 +15,7 @@ import UpdatePrompt from './components/UpdatePrompt';
 import BackgroundPrompt from './components/BackgroundPrompt';
 import ConsentModal from './components/ConsentModal';
 import ProfileSettingsModal from './components/ProfileSettingsModal';
-import { WaveFolderSync, syncAuthContextToNative, restoreAuthFromNative } from './utils/folderSync';
+import { WaveFolderSync, getFolderSyncState, syncAuthContextToNative, restoreAuthFromNative } from './utils/folderSync';
 import { isNativeAndroid } from './utils/backgroundMode';
 const getDefaultRouteForUser = () => {
   try {
@@ -174,7 +174,11 @@ function App() {
       if (!isNativeAndroid()) return;
       try {
         const lastId = Number(localStorage.getItem('wave_last_sync_cmd_id') || 0);
-        const res = await api.get(`/api/sync/command?last_cmd_id=${lastId}`);
+        const syncState = await getFolderSyncState().catch(() => null);
+        const deviceId = syncState?.deviceId || '';
+        const res = await api.get(
+          `/api/sync/command?last_cmd_id=${lastId}${deviceId ? `&device_id=${encodeURIComponent(deviceId)}` : ''}`
+        );
         const cmdId = Number(res.data?.cmd_id || 0);
         const cmd = res.data?.command;
         if (cmd && cmdId > lastId) {

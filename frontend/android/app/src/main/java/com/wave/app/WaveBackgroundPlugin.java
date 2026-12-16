@@ -8,11 +8,14 @@ import android.content.pm.ResolveInfo;
 import android.net.Uri;
 import android.os.Build;
 import android.os.PowerManager;
+import android.os.SystemClock;
 import android.provider.Settings;
+import androidx.activity.result.ActivityResult;
 import com.getcapacitor.JSObject;
 import com.getcapacitor.Plugin;
 import com.getcapacitor.PluginCall;
 import com.getcapacitor.PluginMethod;
+import com.getcapacitor.annotation.ActivityCallback;
 import com.getcapacitor.annotation.CapacitorPlugin;
 
 @CapacitorPlugin(name = "WaveBackground")
@@ -63,37 +66,74 @@ public class WaveBackgroundPlugin extends Plugin {
         return null;
     }
 
-    @PluginMethod
-    public void getStatus(PluginCall call) {
+    private long batteryPromptStartMs = 0L;
+    private boolean triedBatterySettingsFallback = false;
+
+    private JSObject buildStatusObject() {
         JSObject ret = new JSObject();
         ret.put("ignoringBatteryOptimizations", isIgnoringBatteryOptimizations());
         ret.put("manufacturer", Build.MANUFACTURER != null ? Build.MANUFACTURER : "Android");
         ret.put("model", Build.MODEL != null ? Build.MODEL : "");
         ret.put("hasAutoStartSettings", findAutoStartIntent() != null);
-        call.resolve(ret);
+        return ret;
+    }
+
+    @PluginMethod
+    public void getStatus(PluginCall call) {
+        call.resolve(buildStatusObject());
     }
 
     @PluginMethod
     public void requestIgnoreBatteryOptimizations(PluginCall call) {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.M || isIgnoringBatteryOptimizations()) {
+            call.resolve(buildStatusObject());
+            return;
+        }
         try {
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M && !isIgnoringBatteryOptimizations()) {
-                Intent intent = new Intent(Settings.ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS);
-                intent.setData(Uri.parse("package:" + getContext().getPackageName()));
-                getActivity().startActivity(intent);
-            } else {
-                openAppDetailsSettings();
-            }
-            call.resolve();
+            batteryPromptStartMs = SystemClock.elapsedRealtime();
+            triedBatterySettingsFallback = false;
+            Intent intent = new Intent(Settings.ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS);
+            intent.setData(Uri.parse("package:" + getContext().getPackageName()));
+            startActivityForResult(call, intent, "batteryOptCallback");
         } catch (Exception e) {
+            launchBatterySettingsFallback(call);
+        }
+    }
+
+    @PluginMethod
+    public void openBatterySettings(PluginCall call) {
+        triedBatterySettingsFallback = true;
+        launchBatterySettingsFallback(call);
+    }
+
+    private void launchBatterySettingsFallback(PluginCall call) {
+        try {
+            Intent fallback = new Intent(Settings.ACTION_IGNORE_BATTERY_OPTIMIZATION_SETTINGS);
+            startActivityForResult(call, fallback, "batteryOptCallback");
+        } catch (Exception ex) {
             try {
-                Intent fallback = new Intent(Settings.ACTION_IGNORE_BATTERY_OPTIMIZATION_SETTINGS);
-                getActivity().startActivity(fallback);
-                call.resolve();
-            } catch (Exception ex) {
-                openAppDetailsSettings();
-                call.resolve();
+                Intent details = new Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS);
+                details.setData(Uri.parse("package:" + getContext().getPackageName()));
+                startActivityForResult(call, details, "batteryOptCallback");
+            } catch (Exception ignored) {
+                call.resolve(buildStatusObject());
             }
         }
+    }
+
+    @ActivityCallback
+    private void batteryOptCallback(PluginCall call, ActivityResult result) {
+        if (call == null) return;
+        // If OEM/Android 14 silently rejected ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS almost instantly,
+        // fall back to opening the system Battery Optimization settings list so user can set Unrestricted.
+        if (!isIgnoringBatteryOptimizations()
+                && !triedBatterySettingsFallback
+                && (SystemClock.elapsedRealtime() - batteryPromptStartMs) < 500L) {
+            triedBatterySettingsFallback = true;
+            launchBatterySettingsFallback(call);
+            return;
+        }
+        call.resolve(buildStatusObject());
     }
 
     @PluginMethod

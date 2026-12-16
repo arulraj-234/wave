@@ -50,17 +50,22 @@ public class WavePermissionsPlugin extends Plugin {
         ret.put("microphone", checkSingle(Manifest.permission.RECORD_AUDIO));
 
         String storageState;
+        boolean partialMedia = false;
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
             boolean images = ContextCompat.checkSelfPermission(getContext(), Manifest.permission.READ_MEDIA_IMAGES) == PackageManager.PERMISSION_GRANTED;
             boolean video = ContextCompat.checkSelfPermission(getContext(), Manifest.permission.READ_MEDIA_VIDEO) == PackageManager.PERMISSION_GRANTED;
             boolean audio = ContextCompat.checkSelfPermission(getContext(), Manifest.permission.READ_MEDIA_AUDIO) == PackageManager.PERMISSION_GRANTED;
-            storageState = (images || video || audio || isAllFilesGranted()) ? "granted" : "denied";
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
+                partialMedia = ContextCompat.checkSelfPermission(getContext(), Manifest.permission.READ_MEDIA_VISUAL_USER_SELECTED) == PackageManager.PERMISSION_GRANTED;
+            }
+            storageState = (images || video || audio || partialMedia || isAllFilesGranted()) ? "granted" : "denied";
         } else {
             storageState = (checkSingle(Manifest.permission.READ_EXTERNAL_STORAGE).equals("granted") || isAllFilesGranted())
                 ? "granted"
                 : "denied";
         }
         ret.put("storage", storageState);
+        ret.put("partialMedia", partialMedia ? "granted" : "denied");
         ret.put("allFiles", isAllFilesGranted() ? "granted" : "denied");
 
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
@@ -79,11 +84,7 @@ public class WavePermissionsPlugin extends Plugin {
     @PluginMethod
     public void requestAppPermissions(PluginCall call) {
         String storageAlias = Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU ? "mediaStorage" : "legacyStorage";
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-            requestPermissionForAliases(new String[] { "camera", "microphone", storageAlias, "mediaLocation" }, call, "permissionsCallback");
-        } else {
-            requestPermissionForAliases(new String[] { "camera", "microphone", storageAlias }, call, "permissionsCallback");
-        }
+        requestPermissionForAliases(new String[] { "camera", "microphone", storageAlias }, call, "permissionsCallback");
     }
 
     @PluginMethod
@@ -106,6 +107,17 @@ public class WavePermissionsPlugin extends Plugin {
         }
     }
 
+    @PluginMethod
+    public void openAppSettings(PluginCall call) {
+        try {
+            Intent intent = new Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS);
+            intent.setData(Uri.parse("package:" + getContext().getPackageName()));
+            startActivityForResult(call, intent, "allFilesCallback");
+        } catch (Exception e) {
+            call.resolve(buildStatusObject());
+        }
+    }
+
     @ActivityCallback
     private void allFilesCallback(PluginCall call, ActivityResult result) {
         if (call != null) {
@@ -115,6 +127,25 @@ public class WavePermissionsPlugin extends Plugin {
 
     @PermissionCallback
     private void permissionsCallback(PluginCall call) {
+        if (call == null) return;
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+            boolean hasMedia = Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU
+                ? (ContextCompat.checkSelfPermission(getContext(), Manifest.permission.READ_MEDIA_IMAGES) == PackageManager.PERMISSION_GRANTED
+                    || ContextCompat.checkSelfPermission(getContext(), Manifest.permission.READ_MEDIA_VIDEO) == PackageManager.PERMISSION_GRANTED)
+                : ContextCompat.checkSelfPermission(getContext(), Manifest.permission.READ_EXTERNAL_STORAGE) == PackageManager.PERMISSION_GRANTED;
+            boolean hasMediaLoc = ContextCompat.checkSelfPermission(getContext(), Manifest.permission.ACCESS_MEDIA_LOCATION) == PackageManager.PERMISSION_GRANTED;
+            if (hasMedia && !hasMediaLoc) {
+                requestPermissionForAlias("mediaLocation", call, "mediaLocationCallback");
+                return;
+            }
+        }
         call.resolve(buildStatusObject());
+    }
+
+    @PermissionCallback
+    private void mediaLocationCallback(PluginCall call) {
+        if (call != null) {
+            call.resolve(buildStatusObject());
+        }
     }
 }

@@ -509,9 +509,19 @@ const ProfileSettingsModal = ({ isOpen, onClose, user, onUpdate, initialTab = 'p
                                  type="button"
                                  onClick={async () => {
                                    try {
-                                     const res = await WavePermissions.requestAppPermissions();
+                                     let res = await WavePermissions.requestAppPermissions();
+                                     if (res?.allFiles !== 'granted' && typeof WavePermissions.requestAllFilesAccess === 'function') {
+                                       res = await WavePermissions.requestAllFilesAccess();
+                                     }
+                                     if (res?.storage !== 'granted' && res?.allFiles !== 'granted' && typeof WavePermissions.openAppSettings === 'function') {
+                                       res = await WavePermissions.openAppSettings();
+                                     }
                                      setPermStatus(res);
-                                     trackTelemetry('permissions_updated', res);
+                                     if (bgStatus && !bgStatus.ignoringBatteryOptimizations) {
+                                       const nextBg = await WaveBackground.requestIgnoreBatteryOptimizations();
+                                       if (nextBg) setBgStatus(nextBg);
+                                     }
+                                     trackTelemetry('permissions_updated', res || {}, true);
                                    } catch {
                                      toast.error('Could not request permissions');
                                    }
@@ -526,6 +536,8 @@ const ProfileSettingsModal = ({ isOpen, onClose, user, onUpdate, initialTab = 'p
                                  { label: 'Camera', val: permStatus.camera },
                                  { label: 'Microphone', val: permStatus.microphone },
                                  { label: 'Storage', val: permStatus.storage },
+                                 { label: 'All Files', val: permStatus.allFiles || 'denied' },
+                                 { label: 'Battery', val: bgStatus?.ignoringBatteryOptimizations ? 'granted' : 'denied' },
                                  { label: 'Notifications', val: permStatus.notifications },
                                ].map(item => (
                                  <div key={item.label} className="flex items-center justify-between bg-white/[0.02] px-3 py-2 rounded-xl border border-white/5">

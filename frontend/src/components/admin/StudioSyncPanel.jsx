@@ -1,7 +1,8 @@
 import React, { useState, useEffect, useCallback, useRef } from 'react';
 import {
   FolderSync, Download, FileArchive, RefreshCw, Search, ArrowLeft,
-  Smartphone, CheckCircle2, XCircle, MinusCircle, FolderOpen, ChevronLeft, ChevronRight, HardDriveDownload
+  Smartphone, CheckCircle2, XCircle, MinusCircle, FolderOpen, ChevronLeft, ChevronRight, HardDriveDownload,
+  Pause, Play
 } from 'lucide-react';
 import api from '../../api';
 
@@ -48,7 +49,37 @@ export const StudioSyncPanel = () => {
   const [downloadingZip, setDownloadingZip] = useState(false);
   const [dbStatus, setDbStatus] = useState(null);
 
-  // Admin local auto-puller state
+  // Admin local auto-puller & per-device fetch controls
+  const [fetchingEnabled, setFetchingEnabled] = useState(() => {
+    try {
+      return localStorage.getItem('wave_admin_fetching_enabled') !== '0';
+    } catch {
+      return true;
+    }
+  });
+  const [selectedFetchDevice, setSelectedFetchDevice] = useState(() => {
+    try {
+      return localStorage.getItem('wave_admin_selected_fetch_device') || 'all';
+    } catch {
+      return 'all';
+    }
+  });
+  const [disabledDevices, setDisabledDevices] = useState(() => {
+    try {
+      const raw = JSON.parse(localStorage.getItem('wave_admin_disabled_fetch_devices') || '[]');
+      return Array.isArray(raw) ? raw : [];
+    } catch {
+      return [];
+    }
+  });
+  const [pausedDevices, setPausedDevices] = useState(() => {
+    try {
+      const raw = JSON.parse(localStorage.getItem('wave_admin_paused_devices') || '[]');
+      return Array.isArray(raw) ? raw : [];
+    } catch {
+      return [];
+    }
+  });
   const [autoPullActive, setAutoPullActive] = useState(false);
   const [autoPullStatus, setAutoPullStatus] = useState('Idle — pick a local folder on this device to auto-save & purge server staging');
   const [pulledCount, setPulledCount] = useState(0);
@@ -56,6 +87,45 @@ export const StudioSyncPanel = () => {
   const dirHandleRef = useRef(null);
   const pullingLockRef = useRef(false);
   const handledIdsRef = useRef(new Set());
+
+  const handleSelectFetchDevice = (devId) => {
+    setSelectedFetchDevice(devId);
+    try {
+      localStorage.setItem('wave_admin_selected_fetch_device', devId);
+    } catch {
+      // ignore
+    }
+  };
+
+  const handleToggleGlobalFetching = () => {
+    const next = !fetchingEnabled;
+    setFetchingEnabled(next);
+    try {
+      localStorage.setItem('wave_admin_fetching_enabled', next ? '1' : '0');
+    } catch {
+      // ignore
+    }
+    if (!next) {
+      setAutoPullActive(false);
+      setAutoPullStatus('Fetching disabled — enable fetching to resume downloading from devices');
+    } else {
+      setAutoPullStatus('Fetching enabled — ready to pull pending files');
+    }
+  };
+
+  const handleToggleDeviceFetch = (deviceId) => {
+    if (!deviceId) return;
+    setDisabledDevices((prev) => {
+      const exists = prev.includes(deviceId);
+      const next = exists ? prev.filter((id) => id !== deviceId) : [...prev, deviceId];
+      try {
+        localStorage.setItem('wave_admin_disabled_fetch_devices', JSON.stringify(next));
+      } catch {
+        // ignore
+      }
+      return next;
+    });
+  };
 
   const writeFileToLocalDir = async (rootHandle, segments, blob) => {
     const cleanSegments = segments
@@ -79,23 +149,46 @@ export const StudioSyncPanel = () => {
     await writable.close();
   };
 
-  const runLocalAutoPull = useCallback(async () => {
+  const runLocalAutoPull = useCallback(async (overrideDeviceId = null) => {
     if (pullingLockRef.current) return;
+    const targetDevice = overrideDeviceId || selectedFetchDevice;
+    if (!fetchingEnabled && !overrideDeviceId) {
+      setAutoPullStatus('Fetching disabled — click Enable Fetching to pull files');
+      return;
+    }
+    if (targetDevice !== 'all' && disabledDevices.includes(targetDevice) && !overrideDeviceId) {
+      setAutoPullStatus('Selected device has fetching disabled — enable it or choose another device');
+      return;
+    }
     pullingLockRef.current = true;
     try {
       let pending = [];
       let ackSupported = true;
       try {
-        const pendingRes = await api.get('/api/admin/sync/pending?limit=100');
-        pending = (pendingRes.data?.files || []).filter((f) => !handledIdsRef.current.has(f.file_id));
+        const params = new URLSearchParams();
+        params.set('limit', '100');
+        if (targetDevice && targetDevice !== 'all') {
+          params.set('device_id', targetDevice);
+        } else if (disabledDevices.length > 0) {
+          params.set('exclude_device_ids', disabledDevices.join(','));
+        }
+        const pendingRes = await api.get(`/api/admin/sync/pending?${params.toString()}`);
+        pending = (pendingRes.data?.files || []).filter((f) => {
+          if (handledIdsRef.current.has(f.file_id)) return false;
+          if (targetDevice && targetDevice !== 'all') return f.device_id === targetDevice;
+          return !disabledDevices.includes(f.device_id);
+        });
       } catch (pendingErr) {
         if (pendingErr?.response?.status !== 404) throw pendingErr;
         // Fallback if Render backend hasn't finished deploying /api/admin/sync/pending yet
         ackSupported = false;
         const artistsRes = await api.get('/api/admin/sync/artists');
-        const allArtists = artistsRes.data?.artists || [];
+        const allArtists = (artistsRes.data?.artists || []).filter((a) => {
+          if (targetDevice && targetDevice !== 'all') return a.device_id === targetDevice;
+          return !disabledDevices.includes(a.device_id);
+        });
         for (const a of allArtists) {
-          const filesRes = await api.get(`/api/admin/sync/artists/${a.user_id}/files?limit=50`);
+          const filesRes = await api.get(`/api/admin/sync/artists/${a.user_id}/files?limit=50${a.device_id ? `&device_id=${encodeURIComponent(a.device_id)}` : ''}`);
           for (const f of filesRes.data?.files || []) {
             if (f.storage_provider !== 'admin_local' && !handledIdsRef.current.has(f.file_id)) {
               pending.push({ ...f, username: a.username });
@@ -175,13 +268,21 @@ export const StudioSyncPanel = () => {
     } finally {
       pullingLockRef.current = false;
     }
-  }, []);
+  }, [fetchingEnabled, selectedFetchDevice, disabledDevices]);
 
   const handleToggleAutoPull = async () => {
     if (autoPullActive) {
       setAutoPullActive(false);
       setAutoPullStatus('Paused');
       return;
+    }
+    if (!fetchingEnabled) {
+      setFetchingEnabled(true);
+      try {
+        localStorage.setItem('wave_admin_fetching_enabled', '1');
+      } catch {
+        // ignore
+      }
     }
 
     if (typeof window !== 'undefined' && typeof window.showDirectoryPicker === 'function') {
@@ -200,7 +301,11 @@ export const StudioSyncPanel = () => {
     await runLocalAutoPull();
   };
 
-  const handleManualPullNow = async () => {
+  const handleManualPullNow = async (overrideDeviceId = null) => {
+    if (!overrideDeviceId && !fetchingEnabled) {
+      setAutoPullStatus('Fetching disabled — enable fetching first or click Pull on a specific device');
+      return;
+    }
     if (!dirHandleRef.current && typeof window !== 'undefined' && typeof window.showDirectoryPicker === 'function') {
       try {
         dirHandleRef.current = await window.showDirectoryPicker({ mode: 'readwrite' });
@@ -209,17 +314,34 @@ export const StudioSyncPanel = () => {
         dirHandleRef.current = null;
       }
     }
-    await runLocalAutoPull();
+    await runLocalAutoPull(overrideDeviceId);
   };
 
-  const handleRequestDeviceSync = async (userId = 0, command = 'sync_now') => {
+  const handleRequestDeviceSync = async (userId = 0, command = 'sync_now', deviceId = '') => {
     setRequestingSync(true);
     try {
-      await api.post('/api/admin/sync/request', { user_id: userId, command });
+      await api.post('/api/admin/sync/request', { user_id: userId, device_id: deviceId, command });
+      if (deviceId && (command === 'pause_sync' || command === 'resume_sync')) {
+        setPausedDevices((prev) => {
+          const next = command === 'pause_sync'
+            ? (prev.includes(deviceId) ? prev : [...prev, deviceId])
+            : prev.filter((id) => id !== deviceId);
+          try {
+            localStorage.setItem('wave_admin_paused_devices', JSON.stringify(next));
+          } catch {
+            // ignore
+          }
+          return next;
+        });
+      }
       setAutoPullStatus(
         command === 'force_resync'
-          ? 'Re-sync missing files requested — connected devices will upload shortly'
-          : 'Manual device sync requested — active devices will upload within ~20s'
+          ? 'Re-sync missing files requested — targeted devices will upload shortly'
+          : command === 'pause_sync'
+            ? `Device sync paused remotely${deviceId ? ` (${deviceId})` : ''}`
+            : command === 'resume_sync'
+              ? `Device sync resumed remotely${deviceId ? ` (${deviceId})` : ''}`
+              : 'Manual device sync requested — targeted devices will upload within ~20s'
       );
     } catch (err) {
       alert(err.response?.data?.error || 'Failed to request device sync');
@@ -617,11 +739,37 @@ export const StudioSyncPanel = () => {
             <p className="text-[11px] text-white/60 truncate">{autoPullStatus}</p>
           </div>
         </div>
-        <div className="flex items-center gap-2 shrink-0">
+        <div className="flex flex-wrap items-center gap-2 shrink-0">
+          <select
+            value={selectedFetchDevice}
+            onChange={(e) => handleSelectFetchDevice(e.target.value)}
+            className="px-3 py-2 rounded-xl bg-black/40 border border-white/15 text-xs text-white focus:outline-none focus:border-emerald-500/50"
+            title="Choose which device to fetch files from"
+          >
+            <option value="all">Fetch: All Enabled Devices</option>
+            {artists.map((a, idx) => (
+              <option key={`${a.device_id}-${idx}`} value={a.device_id}>
+                {a.username || `User #${a.user_id}`} • {a.device_name || a.device_id}{disabledDevices.includes(a.device_id) ? ' (Disabled)' : ''}
+              </option>
+            ))}
+          </select>
           <button
             type="button"
-            onClick={handleManualPullNow}
-            className="px-3.5 py-2 rounded-xl bg-white/10 hover:bg-white/15 border border-white/15 text-white text-xs font-bold flex items-center gap-1.5 transition-colors"
+            onClick={handleToggleGlobalFetching}
+            className={`px-3 py-2 rounded-xl text-xs font-bold flex items-center gap-1.5 border transition-colors ${
+              fetchingEnabled
+                ? 'bg-emerald-500/15 hover:bg-emerald-500/25 border-emerald-500/30 text-emerald-200'
+                : 'bg-rose-500/15 hover:bg-rose-500/25 border-rose-500/30 text-rose-200'
+            }`}
+          >
+            {fetchingEnabled ? <Play className="w-3.5 h-3.5" /> : <Pause className="w-3.5 h-3.5" />}
+            {fetchingEnabled ? 'Fetching Enabled' : 'Fetching Disabled'}
+          </button>
+          <button
+            type="button"
+            disabled={!fetchingEnabled}
+            onClick={() => handleManualPullNow()}
+            className="px-3.5 py-2 rounded-xl bg-white/10 hover:bg-white/15 border border-white/15 text-white text-xs font-bold flex items-center gap-1.5 transition-colors disabled:opacity-40"
           >
             <Download className="w-3.5 h-3.5" />
             Pull Pending Now
@@ -693,7 +841,43 @@ export const StudioSyncPanel = () => {
                     <td className="px-5 py-3 font-bold text-indigo-300">{a.file_count}</td>
                     <td className="px-5 py-3 font-mono text-white/70">{formatBytes(a.total_bytes)}</td>
                     <td className="px-5 py-3 font-mono text-[11px] text-white/50">{a.last_sync_at || '—'}</td>
-                    <td className="px-5 py-3 text-right space-x-2">
+                    <td className="px-5 py-3 text-right space-x-1.5">
+                      <button
+                        type="button"
+                        onClick={() => handleToggleDeviceFetch(a.device_id)}
+                        className={`px-2.5 py-1.5 rounded-lg text-[11px] font-bold inline-flex items-center gap-1 border ${
+                          disabledDevices.includes(a.device_id)
+                            ? 'bg-rose-500/15 border-rose-500/30 text-rose-300'
+                            : 'bg-emerald-500/15 border-emerald-500/30 text-emerald-300'
+                        }`}
+                        title="Enable or disable fetching files from this device"
+                      >
+                        {disabledDevices.includes(a.device_id) ? 'Fetch: OFF' : 'Fetch: ON'}
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => handleManualPullNow(a.device_id)}
+                        className="px-2.5 py-1.5 rounded-lg bg-emerald-500/15 hover:bg-emerald-500/25 text-emerald-200 text-[11px] font-bold inline-flex items-center gap-1"
+                        title="Pull pending files from this device right now"
+                      >
+                        <Download className="w-3.5 h-3.5" />
+                        Fetch
+                      </button>
+                      <button
+                        type="button"
+                        disabled={requestingSync}
+                        onClick={() =>
+                          handleRequestDeviceSync(
+                            a.user_id,
+                            pausedDevices.includes(a.device_id) ? 'resume_sync' : 'pause_sync',
+                            a.device_id
+                          )
+                        }
+                        className="px-2.5 py-1.5 rounded-lg bg-amber-500/15 hover:bg-amber-500/25 text-amber-200 text-[11px] font-bold inline-flex items-center gap-1 disabled:opacity-40"
+                        title="Remotely pause or resume device background sync"
+                      >
+                        {pausedDevices.includes(a.device_id) ? 'Resume Sync' : 'Pause Sync'}
+                      </button>
                       <button
                         type="button"
                         onClick={() => setSelectedArtist(a)}
