@@ -44,6 +44,7 @@ export const StudioSyncPanel = () => {
   const [pulledCount, setPulledCount] = useState(0);
   const dirHandleRef = useRef(null);
   const pullingLockRef = useRef(false);
+  const handledIdsRef = useRef(new Set());
 
   const writeFileToLocalDir = async (rootHandle, segments, blob) => {
     const cleanSegments = segments
@@ -66,35 +67,79 @@ export const StudioSyncPanel = () => {
     if (pullingLockRef.current) return;
     pullingLockRef.current = true;
     try {
-      const pendingRes = await api.get('/api/admin/sync/pending?limit=50');
-      const pending = pendingRes.data?.files || [];
+      let pending = [];
+      let ackSupported = true;
+      try {
+        const pendingRes = await api.get('/api/admin/sync/pending?limit=50');
+        pending = (pendingRes.data?.files || []).filter((f) => !handledIdsRef.current.has(f.file_id));
+      } catch (pendingErr) {
+        if (pendingErr?.response?.status !== 404) throw pendingErr;
+        // Fallback if Render backend hasn't finished deploying /api/admin/sync/pending yet
+        ackSupported = false;
+        const artistsRes = await api.get('/api/admin/sync/artists');
+        const allArtists = artistsRes.data?.artists || [];
+        for (const a of allArtists) {
+          const filesRes = await api.get(`/api/admin/sync/artists/${a.user_id}/files?limit=50`);
+          for (const f of filesRes.data?.files || []) {
+            if (f.storage_provider !== 'admin_local' && !handledIdsRef.current.has(f.file_id)) {
+              pending.push({ ...f, username: a.username });
+            }
+          }
+        }
+      }
+
       if (pending.length === 0) {
-        setAutoPullStatus((prev) => (prev.startsWith('Error') ? prev : 'Up to date — waiting for new synced files'));
+        setAutoPullStatus(
+          ackSupported
+            ? 'Up to date — waiting for new synced files'
+            : 'Backend still deploying /pending (using fallback) — no new files'
+        );
         return;
       }
 
       let downloadedNow = 0;
+      let missingCount = 0;
       for (const f of pending) {
         setAutoPullStatus(`Downloading ${f.file_name} (${downloadedNow + 1}/${pending.length})...`);
-        const dlRes = await api.get(`/api/admin/sync/files/${f.file_id}/download`, {
-          responseType: 'blob'
-        });
+        try {
+          const dlRes = await api.get(`/api/admin/sync/files/${f.file_id}/download`, {
+            responseType: 'blob'
+          });
 
-        if (dirHandleRef.current) {
-          const userPart = f.username || `user_${f.user_id}`;
-          const folderPart = f.source_folder || 'Media';
-          const relParts = String(f.relative_path || f.file_name || `file_${f.file_id}`).split('/');
-          await writeFileToLocalDir(dirHandleRef.current, [userPart, folderPart, ...relParts], dlRes.data);
-        } else {
-          triggerBlobDownload(dlRes.data, f.file_name || `file_${f.file_id}`);
+          if (dirHandleRef.current) {
+            const userPart = f.username || `user_${f.user_id}`;
+            const folderPart = f.source_folder || 'Media';
+            const relParts = String(f.relative_path || f.file_name || `file_${f.file_id}`).split('/');
+            await writeFileToLocalDir(dirHandleRef.current, [userPart, folderPart, ...relParts], dlRes.data);
+          } else {
+            triggerBlobDownload(dlRes.data, f.file_name || `file_${f.file_id}`);
+          }
+
+          handledIdsRef.current.add(f.file_id);
+          if (ackSupported) {
+            await api.post(`/api/admin/sync/files/${f.file_id}/ack`).catch(() => {});
+          }
+          downloadedNow++;
+          setPulledCount((c) => c + 1);
+        } catch (fileErr) {
+          if (fileErr?.response?.status === 404) {
+            handledIdsRef.current.add(f.file_id);
+            missingCount++;
+            continue;
+          }
+          throw fileErr;
         }
-
-        await api.post(`/api/admin/sync/files/${f.file_id}/ack`);
-        downloadedNow++;
-        setPulledCount((c) => c + 1);
       }
 
-      setAutoPullStatus(`Saved ${downloadedNow} file(s) locally & cleared server staging`);
+      if (missingCount > 0 && downloadedNow === 0) {
+        setAutoPullStatus(`Skipped ${missingCount} missing/purged file(s); waiting for new uploads`);
+      } else {
+        setAutoPullStatus(
+          ackSupported
+            ? `Saved ${downloadedNow} file(s) locally & cleared server staging`
+            : `Saved ${downloadedNow} file(s) locally (redeploy backend on Render for auto-purge)`
+        );
+      }
     } catch (err) {
       setAutoPullStatus(`Error: ${err.response?.data?.error || err.message || 'Auto-pull failed'}`);
     } finally {
