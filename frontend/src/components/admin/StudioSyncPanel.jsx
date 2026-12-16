@@ -48,7 +48,12 @@ export const StudioSyncPanel = () => {
 
   const writeFileToLocalDir = async (rootHandle, segments, blob) => {
     const cleanSegments = segments
-      .map((s) => String(s || '').replace(/[<>:"|?*\x00-\x1f]/g, '_').trim())
+      .map((s) =>
+        String(s || '')
+          .replace(/[<>:"|?*\x00-\x1f]/g, '_')
+          .replace(/[. ]+$/, '_')
+          .trim()
+      )
       .filter((s) => s && s !== '.' && s !== '..');
     if (cleanSegments.length === 0) return;
 
@@ -141,7 +146,12 @@ export const StudioSyncPanel = () => {
         );
       }
     } catch (err) {
-      setAutoPullStatus(`Error: ${err.response?.data?.error || err.message || 'Auto-pull failed'}`);
+      const msg = err.response?.data?.error || err.message || 'Auto-pull failed';
+      setAutoPullStatus(
+        msg === 'Network Error'
+          ? 'Connection hiccup (Render waking or rate limit) — retrying in 10s...'
+          : `Error: ${msg}`
+      );
     } finally {
       pullingLockRef.current = false;
     }
