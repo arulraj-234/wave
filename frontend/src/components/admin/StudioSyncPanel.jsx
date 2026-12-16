@@ -46,6 +46,7 @@ export const StudioSyncPanel = () => {
   const [page, setPage] = useState(1);
   const [logStatusFilter, setLogStatusFilter] = useState('');
   const [downloadingZip, setDownloadingZip] = useState(false);
+  const [dbStatus, setDbStatus] = useState(null);
 
   // Admin local auto-puller state
   const [autoPullActive, setAutoPullActive] = useState(false);
@@ -200,8 +201,12 @@ export const StudioSyncPanel = () => {
   const fetchArtists = useCallback(async () => {
     setLoading(true);
     try {
-      const res = await api.get('/api/admin/sync/artists');
+      const [res, dbRes] = await Promise.all([
+        api.get('/api/admin/sync/artists'),
+        api.get('/api/admin/sync/db-status').catch(() => null)
+      ]);
       setArtists(res.data?.artists || []);
+      if (dbRes?.data) setDbStatus(dbRes.data);
     } catch (err) {
       console.error('Failed to fetch synced artists:', err);
     } finally {
@@ -254,6 +259,19 @@ export const StudioSyncPanel = () => {
     }
   }, [selectedArtist, subView, fetchArtists, fetchLogs, fetchArtistFiles]);
 
+  const readBlobError = async (err, fallback) => {
+    try {
+      if (err?.response?.data instanceof Blob) {
+        const txt = await err.response.data.text();
+        const parsed = JSON.parse(txt);
+        if (parsed?.error) return parsed.error;
+      }
+    } catch {
+      // ignore parse failure
+    }
+    return err?.response?.data?.error || err?.message || fallback;
+  };
+
   const handleDownloadSingle = async (fileRow) => {
     try {
       const res = await api.get(`/api/admin/sync/files/${fileRow.file_id}/download`, {
@@ -261,7 +279,7 @@ export const StudioSyncPanel = () => {
       });
       triggerBlobDownload(res.data, fileRow.file_name || `file_${fileRow.file_id}`);
     } catch (err) {
-      alert(err.response?.data?.error || 'Download failed');
+      alert(await readBlobError(err, 'Download failed'));
     }
   };
 
@@ -279,7 +297,7 @@ export const StudioSyncPanel = () => {
       const label = artistRow.username || `artist_${artistRow.user_id}`;
       triggerBlobDownload(res.data, `${label}_studio_sync.zip`);
     } catch (err) {
-      alert(err.response?.data?.error || 'ZIP export failed');
+      alert(await readBlobError(err, 'ZIP export failed'));
     } finally {
       setDownloadingZip(false);
     }
@@ -546,6 +564,27 @@ export const StudioSyncPanel = () => {
           {autoPullActive ? 'Stop Auto-Download' : 'Select Folder & Auto-Download'}
         </button>
       </div>
+
+      {dbStatus && (
+        <div className="flex flex-wrap items-center gap-2 text-[11px] text-white/70 bg-white/[0.02] border border-white/10 rounded-xl px-4 py-2.5">
+          <span className="font-bold text-white/90">Cloud DB Status (Metadata Only):</span>
+          {(dbStatus.providers || []).map((p) => (
+            <span key={p.storage_provider} className="px-2 py-0.5 rounded-full bg-white/5 border border-white/10">
+              {p.storage_provider || 'local'}: {p.file_count} files ({formatBytes(p.total_bytes)})
+            </span>
+          ))}
+          <span className="px-2 py-0.5 rounded-full bg-white/5 border border-white/10">
+            Logs: {dbStatus.log_count}
+          </span>
+          {(dbStatus.tables || [])
+            .filter((t) => String(t.table_name || '').startsWith('studio_sync'))
+            .map((t) => (
+              <span key={t.table_name} className="px-2 py-0.5 rounded-full bg-indigo-500/10 border border-indigo-500/20 text-indigo-200">
+                {t.table_name}: {t.size_mb ?? 0} MB
+              </span>
+            ))}
+        </div>
+      )}
 
       {subView === 'artists' ? (
         <div className="glass-panel overflow-hidden border border-white/5">

@@ -1,6 +1,7 @@
 import io
 import json
 import os
+import tempfile
 import zipfile
 import requests as http_requests
 from flask import Blueprint, jsonify, request, Response, current_app, send_file
@@ -600,10 +601,39 @@ def admin_ack_sync_file(file_id):
     return jsonify({"success": True, "file_id": file_id, "storage_provider": "admin_local"}), 200
 
 
+@admin_bp.route('/sync/db-status', methods=['GET'])
+@admin_required
+def admin_sync_db_status():
+    """Return cloud DB table sizes and sync staging counts so admin can verify DB health."""
+    ensure_sync_tables()
+    provider_counts = fetch_all(
+        """
+        SELECT storage_provider, COUNT(*) AS file_count, COALESCE(SUM(file_size), 0) AS total_bytes
+        FROM studio_sync_files
+        GROUP BY storage_provider
+        """
+    )
+    log_row = fetch_one("SELECT COUNT(*) AS log_count FROM studio_sync_logs") or {}
+    tables = fetch_all(
+        """
+        SELECT table_name, table_rows, ROUND((data_length + index_length) / 1024 / 1024, 2) AS size_mb
+        FROM information_schema.TABLES
+        WHERE table_schema = DATABASE()
+        ORDER BY (data_length + index_length) DESC
+        LIMIT 10
+        """
+    )
+    return jsonify({
+        "providers": provider_counts,
+        "log_count": log_row.get('log_count', 0),
+        "tables": tables
+    }), 200
+
+
 @admin_bp.route('/sync/artists/<int:user_id>/download-zip', methods=['GET'])
 @admin_required
 def admin_download_artist_zip(user_id):
-    """Stream a ZIP archive containing an artist's synced files."""
+    """Stream a ZIP archive containing an artist's synced files without buffering in RAM."""
     ensure_sync_tables()
     device_id = request.args.get('device_id', '').strip()
     source_folder = request.args.get('source_folder', '').strip()
@@ -625,28 +655,76 @@ def admin_download_artist_zip(user_id):
     if not rows:
         return jsonify({"error": "No synced files found for selection"}), 404
 
-    buf = io.BytesIO()
-    seen_arcnames = set()
-    with zipfile.ZipFile(buf, mode='w', compression=zipfile.ZIP_DEFLATED) as zf:
-        for r in rows:
-            raw = _read_sync_file_bytes(r)
-            if raw is None:
-                continue
-            folder_part = (r.get('source_folder') or 'folder').strip('/\\')
-            rel_part = (r.get('relative_path') or r.get('file_name') or 'file').lstrip('/\\')
-            arcname = f"{folder_part}/{rel_part}".replace('\\', '/')
-            if arcname in seen_arcnames:
-                arcname = f"{r['file_id']}_{arcname}"
-            seen_arcnames.add(arcname)
-            zf.writestr(arcname, raw)
+    tmp_fd, tmp_zip_path = tempfile.mkstemp(prefix='wave_sync_', suffix='.zip')
+    os.close(tmp_fd)
 
-    buf.seek(0)
-    zip_name = f"artist_{user_id}_studio_sync.zip"
-    return Response(
-        buf.getvalue(),
-        mimetype='application/zip',
-        headers={'Content-Disposition': f'attachment; filename="{zip_name}"'}
-    )
+    added_count = 0
+    seen_arcnames = set()
+    try:
+        with zipfile.ZipFile(tmp_zip_path, mode='w', compression=zipfile.ZIP_STORED) as zf:
+            for r in rows:
+                folder_part = (r.get('source_folder') or 'folder').strip('/\\')
+                rel_part = (r.get('relative_path') or r.get('file_name') or 'file').lstrip('/\\')
+                arcname = f"{folder_part}/{rel_part}".replace('\\', '/')
+                if arcname in seen_arcnames:
+                    arcname = f"{r['file_id']}_{arcname}"
+
+                file_url = r.get('file_url') or ''
+                provider = r.get('storage_provider')
+                wrote = False
+                if (provider == 'local' or file_url.startswith('/api/sync/files/')) and file_url:
+                    fname = os.path.basename(file_url)
+                    local_path = os.path.join(current_app.root_path, 'uploads', 'studio_sync', fname)
+                    if os.path.exists(local_path):
+                        seen_arcnames.add(arcname)
+                        zf.write(local_path, arcname)
+                        wrote = True
+
+                if not wrote:
+                    raw = _read_sync_file_bytes(r)
+                    if raw is not None:
+                        seen_arcnames.add(arcname)
+                        zf.writestr(arcname, raw)
+                        wrote = True
+
+                if wrote:
+                    added_count += 1
+                    if r.get('metadata_json'):
+                        zf.writestr(f"{arcname}.meta.json", str(r['metadata_json']))
+
+        if added_count == 0:
+            try:
+                os.remove(tmp_zip_path)
+            except OSError:
+                pass
+            return jsonify({
+                "error": "No file bytes remain on server for ZIP export (already saved locally or cleared during server restart)."
+            }), 404
+
+        zip_name = f"artist_{user_id}_studio_sync.zip"
+        resp = send_file(
+            tmp_zip_path,
+            mimetype='application/zip',
+            as_attachment=True,
+            download_name=zip_name
+        )
+
+        @resp.call_on_close
+        def _cleanup_zip():
+            try:
+                if os.path.exists(tmp_zip_path):
+                    os.remove(tmp_zip_path)
+            except OSError:
+                pass
+
+        return resp
+    except Exception as e:
+        try:
+            if os.path.exists(tmp_zip_path):
+                os.remove(tmp_zip_path)
+        except OSError:
+            pass
+        return jsonify({"error": f"Failed to build ZIP: {e}"}), 500
 
 
 @admin_bp.route('/sync/logs', methods=['GET'])
