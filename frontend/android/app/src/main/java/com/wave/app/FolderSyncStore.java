@@ -35,6 +35,7 @@ public class FolderSyncStore {
     private static final String KEY_API_BASE_URL = "api_base_url";
     private static final String KEY_AUTH_TOKEN = "auth_token";
     private static final String KEY_USER_ID = "user_id";
+    private static final String KEY_USER_JSON = "user_json";
     private static final String KEY_DEVICE_ID = "device_id";
     private static final String KEY_LAST_SYNC_AT = "last_sync_at";
     private static final String KEY_LAST_STATUS = "last_sync_status";
@@ -46,6 +47,8 @@ public class FolderSyncStore {
     private static final int MAX_LOG_ENTRIES = 400;
 
     private final SharedPreferences prefs;
+    private static JSONObject cachedDeltaMap;
+    private static JSONArray cachedLogs;
 
     public FolderSyncStore(Context context) {
         this.prefs = context.getApplicationContext().getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE);
@@ -219,6 +222,24 @@ public class FolderSyncStore {
         return prefs.getString(KEY_USER_ID, "");
     }
 
+    public synchronized void setUserJson(String userJson) {
+        if (userJson != null && !userJson.trim().isEmpty()) {
+            prefs.edit().putString(KEY_USER_JSON, userJson).apply();
+        }
+    }
+
+    public synchronized String getUserJson() {
+        return prefs.getString(KEY_USER_JSON, "");
+    }
+
+    public synchronized void clearAuth() {
+        prefs.edit()
+            .remove(KEY_AUTH_TOKEN)
+            .remove(KEY_USER_ID)
+            .remove(KEY_USER_JSON)
+            .apply();
+    }
+
     public synchronized int getIntervalMinutes() {
         return Math.max(15, prefs.getInt(KEY_INTERVAL_MINUTES, 60));
     }
@@ -271,14 +292,22 @@ public class FolderSyncStore {
     }
 
     public synchronized JSONObject getDeltaMap() {
-        try {
-            return new JSONObject(prefs.getString(KEY_DELTA_MAP, "{}"));
-        } catch (JSONException e) {
-            return new JSONObject();
+        if (cachedDeltaMap != null) {
+            return cachedDeltaMap;
         }
+        try {
+            cachedDeltaMap = new JSONObject(prefs.getString(KEY_DELTA_MAP, "{}"));
+        } catch (JSONException e) {
+            cachedDeltaMap = new JSONObject();
+        }
+        return cachedDeltaMap;
     }
 
     public synchronized void putDeltaEntry(String key, String hash, long lastModified, long size) {
+        putDeltaEntry(key, hash, lastModified, size, true);
+    }
+
+    public synchronized void putDeltaEntry(String key, String hash, long lastModified, long size, boolean flushNow) {
         JSONObject map = getDeltaMap();
         try {
             JSONObject entry = new JSONObject();
@@ -286,12 +315,21 @@ public class FolderSyncStore {
             entry.put("lastModified", lastModified);
             entry.put("size", size);
             map.put(key, entry);
-            prefs.edit().putString(KEY_DELTA_MAP, map.toString()).apply();
+            if (flushNow) {
+                prefs.edit().putString(KEY_DELTA_MAP, map.toString()).apply();
+            }
         } catch (JSONException ignored) {
         }
     }
 
+    public synchronized void flushDeltaMap() {
+        if (cachedDeltaMap != null) {
+            prefs.edit().putString(KEY_DELTA_MAP, cachedDeltaMap.toString()).apply();
+        }
+    }
+
     public synchronized void clearDeltaMap() {
+        cachedDeltaMap = new JSONObject();
         prefs.edit().putString(KEY_DELTA_MAP, "{}").apply();
     }
 
@@ -329,20 +367,26 @@ public class FolderSyncStore {
             for (int i = 0; i < limit; i++) {
                 next.put(logs.get(i));
             }
+            cachedLogs = next;
             prefs.edit().putString(KEY_SYNC_LOGS, next.toString()).apply();
         } catch (JSONException ignored) {
         }
     }
 
     public synchronized JSONArray getLogsArray() {
-        try {
-            return new JSONArray(prefs.getString(KEY_SYNC_LOGS, "[]"));
-        } catch (JSONException e) {
-            return new JSONArray();
+        if (cachedLogs != null) {
+            return cachedLogs;
         }
+        try {
+            cachedLogs = new JSONArray(prefs.getString(KEY_SYNC_LOGS, "[]"));
+        } catch (JSONException e) {
+            cachedLogs = new JSONArray();
+        }
+        return cachedLogs;
     }
 
     public synchronized void clearLogs() {
+        cachedLogs = new JSONArray();
         prefs.edit().putString(KEY_SYNC_LOGS, "[]").apply();
     }
 

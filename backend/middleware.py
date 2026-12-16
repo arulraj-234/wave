@@ -9,19 +9,20 @@ def token_required(f):
     @wraps(f)
     def decorated(*args, **kwargs):
         token = None
-        
-        # Support fallback checking for header (useful for certain mobile apps),
-        # but prioritize secure HttpOnly cookie.
-        token = request.cookies.get('token')
 
-        if not token and 'Authorization' in request.headers:
-            auth_header = request.headers['Authorization']
+        # Prioritize explicit Authorization Bearer header (used by mobile & SPA clients)
+        # so stale/older cookies never override a newer JWT session.
+        if 'Authorization' in request.headers:
+            auth_header = request.headers.get('Authorization', '')
             if auth_header.startswith('Bearer '):
-                token = auth_header.split(' ')[1]
-        
+                token = auth_header.split(' ', 1)[1].strip()
+
+        if not token:
+            token = request.cookies.get('token')
+
         if not token:
             return jsonify({"error": "Authentication token is missing"}), 401
-        
+
         try:
             data = jwt.decode(token, Config.SECRET_KEY, algorithms=["HS256"])
             request.current_user = data
@@ -29,19 +30,7 @@ def token_required(f):
             return jsonify({"error": "Token has expired"}), 401
         except jwt.InvalidTokenError:
             return jsonify({"error": "Invalid token"}), 401
-        
-        # Enforce single-session: check that this token's session_id
-        # matches the active_session in the database. If not, another
-        # device has logged in and this session is stale.
-        session_id = data.get('session_id')
-        if session_id:
-            user = fetch_one(
-                "SELECT active_session FROM users WHERE user_id = %s",
-                (data.get('user_id'),)
-            )
-            if user and user.get('active_session') and user['active_session'] != session_id:
-                return jsonify({"error": "Session expired — you logged in on another device"}), 401
-        
+
         return f(*args, **kwargs)
     
     return decorated

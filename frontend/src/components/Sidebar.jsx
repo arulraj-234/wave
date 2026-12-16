@@ -3,6 +3,7 @@ import { Link, useNavigate, useLocation } from 'react-router-dom';
 import { Home, Search as SearchIcon, Library, LogOut, Music, Plus, Shield as ShieldIcon, BarChart3, ChevronLeft, ChevronRight, Download } from 'lucide-react';
 import { PlayerContext } from '../context/PlayerContext';
 import WaveLogo from './Logo';
+import { clearNativeAuthBackup } from '../utils/folderSync';
 
 const Sidebar = () => {
   const navigate = useNavigate();
@@ -22,6 +23,7 @@ const Sidebar = () => {
   };
 
   const handleLogout = () => {
+    clearNativeAuthBackup();
     localStorage.removeItem('token');
     localStorage.removeItem('user');
     navigate('/login');

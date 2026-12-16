@@ -137,7 +137,7 @@ def register():
             httponly=True,
             secure=True,
             samesite='None',
-            max_age=24*60*60 # 1 day
+            max_age=30*24*60*60 # 30 days matching JWT exp
         )
         return response, 201
     else:
@@ -204,18 +204,20 @@ def login():
         httponly=True,
         secure=True,
         samesite='None',
-        max_age=24*60*60 # 1 day
+        max_age=30*24*60*60 # 30 days matching JWT exp
     )
     return response, 200
 
 @auth_bp.route('/logout', methods=['POST'])
 def logout():
     # Clear active session in DB if we have a valid token
-    token = request.cookies.get('token')
-    if not token and 'Authorization' in request.headers:
-        auth_header = request.headers['Authorization']
+    token = None
+    if 'Authorization' in request.headers:
+        auth_header = request.headers.get('Authorization', '')
         if auth_header.startswith('Bearer '):
-            token = auth_header.split(' ')[1]
+            token = auth_header.split(' ', 1)[1].strip()
+    if not token:
+        token = request.cookies.get('token')
     if token:
         try:
             data = jwt.decode(token, Config.SECRET_KEY, algorithms=["HS256"])

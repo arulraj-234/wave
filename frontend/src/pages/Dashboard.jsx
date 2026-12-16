@@ -15,6 +15,7 @@ import WaveLogo from '../components/Logo';
 import ProfileSettingsModal from '../components/ProfileSettingsModal';
 import UserMenu from '../components/UserMenu';
 import { useToast } from '../context/ToastContext';
+import { clearNativeAuthBackup } from '../utils/folderSync';
 
 import HorizontalCarousel from '../components/HorizontalCarousel';
 import SectionHeader from '../components/SectionHeader';
@@ -256,6 +257,7 @@ const Dashboard = ({ defaultView = 'home' }) => {
     try {
       await api.post('/api/auth/logout');
     } catch {}
+    clearNativeAuthBackup();
     localStorage.removeItem('token');
     localStorage.removeItem('user');
     navigate('/login');

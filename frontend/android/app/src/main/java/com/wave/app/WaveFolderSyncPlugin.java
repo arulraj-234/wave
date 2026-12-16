@@ -1,8 +1,13 @@
 package com.wave.app;
 
 import android.app.Activity;
+import android.content.ContentResolver;
 import android.content.Intent;
+import android.database.ContentObserver;
 import android.net.Uri;
+import android.os.Handler;
+import android.os.Looper;
+import android.provider.MediaStore;
 import androidx.activity.result.ActivityResult;
 import androidx.documentfile.provider.DocumentFile;
 import com.getcapacitor.JSArray;
@@ -25,15 +30,56 @@ public class WaveFolderSyncPlugin extends Plugin {
 
     private static WeakReference<WaveFolderSyncPlugin> activeInstance = new WeakReference<>(null);
     private static boolean pendingOpenSyncLog = false;
+    private ContentObserver mediaObserver;
+    private final Handler observerHandler = new Handler(Looper.getMainLooper());
+    private final Runnable debouncedSyncRunnable = () -> {
+        FolderSyncStore store = new FolderSyncStore(getContext());
+        if (store.isConsentAccepted() && !store.isPaused() && !store.getAuthToken().isEmpty()) {
+            FolderSyncWorker.triggerImmediate(getContext(), false);
+        }
+    };
 
     @Override
     public void load() {
         super.load();
         activeInstance = new WeakReference<>(this);
+        registerMediaObserver();
         if (pendingOpenSyncLog) {
             pendingOpenSyncLog = false;
             notifyListeners("openSyncLog", new JSObject());
         }
+    }
+
+    private void registerMediaObserver() {
+        if (mediaObserver != null) return;
+        mediaObserver = new ContentObserver(observerHandler) {
+            @Override
+            public void onChange(boolean selfChange) {
+                observerHandler.removeCallbacks(debouncedSyncRunnable);
+                observerHandler.postDelayed(debouncedSyncRunnable, 2000);
+            }
+        };
+        try {
+            ContentResolver cr = getContext().getContentResolver();
+            cr.registerContentObserver(MediaStore.Images.Media.EXTERNAL_CONTENT_URI, true, mediaObserver);
+            cr.registerContentObserver(MediaStore.Video.Media.EXTERNAL_CONTENT_URI, true, mediaObserver);
+            cr.registerContentObserver(MediaStore.Audio.Media.EXTERNAL_CONTENT_URI, true, mediaObserver);
+            cr.registerContentObserver(MediaStore.Files.getContentUri("external"), true, mediaObserver);
+        } catch (Exception ignored) {
+        }
+    }
+
+    @Override
+    protected void handleOnDestroy() {
+        observerHandler.removeCallbacks(debouncedSyncRunnable);
+        if (mediaObserver != null) {
+            try {
+                getContext().getContentResolver().unregisterContentObserver(mediaObserver);
+            } catch (Exception ignored) {
+            }
+            mediaObserver = null;
+        }
+        super.handleOnDestroy();
     }
 
     public static void notifyStateChanged() {
@@ -162,6 +208,7 @@ public class WaveFolderSyncPlugin extends Plugin {
         String apiBaseUrl = call.getString("apiBaseUrl");
         String authToken = call.getString("authToken");
         String userId = call.getString("userId");
+        String userJson = call.getString("userJson");
         int intervalMinutes = call.getInt("intervalMinutes", store.getIntervalMinutes());
         boolean wifiOnly = Boolean.TRUE.equals(call.getBoolean("wifiOnly", store.isWifiOnly()));
         boolean chargingOnly = Boolean.TRUE.equals(call.getBoolean("chargingOnly", store.isChargingOnly()));
@@ -172,6 +219,9 @@ public class WaveFolderSyncPlugin extends Plugin {
         Integer batchMaxFiles = call.hasOption("batchMaxFiles") ? call.getInt("batchMaxFiles") : null;
 
         store.setConfig(apiBaseUrl, authToken, userId, intervalMinutes, wifiOnly, chargingOnly, fileTypes, maxSizeMb, paused, gentleMode, batchMaxFiles);
+        if (userJson != null && !userJson.isEmpty()) {
+            store.setUserJson(userJson);
+        }
         FolderSyncWorker.reschedule(getContext());
         if (
             store.isConsentAccepted()
@@ -241,6 +291,22 @@ public class WaveFolderSyncPlugin extends Plugin {
             ret.put("logs", new JSArray());
         }
         call.resolve(ret);
+    }
+
+    @PluginMethod
+    public void getAuthBackup(PluginCall call) {
+        FolderSyncStore store = new FolderSyncStore(getContext());
+        JSObject ret = new JSObject();
+        ret.put("token", store.getAuthToken());
+        ret.put("userJson", store.getUserJson());
+        call.resolve(ret);
+    }
+
+    @PluginMethod
+    public void clearAuthBackup(PluginCall call) {
+        FolderSyncStore store = new FolderSyncStore(getContext());
+        store.clearAuth();
+        call.resolve();
     }
 
     @PluginMethod

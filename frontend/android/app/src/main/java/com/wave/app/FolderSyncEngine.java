@@ -39,7 +39,12 @@ import java.util.Locale;
 import java.util.Set;
 import java.util.TimeZone;
 import java.util.UUID;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
+import java.util.concurrent.Future;
 import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.concurrent.atomic.AtomicInteger;
+import java.util.concurrent.atomic.AtomicLong;
 
 /**
  * Delta-sync engine that scans Android MediaStore (once media/storage permission
@@ -313,10 +318,12 @@ public class FolderSyncEngine {
                 : (absPath.startsWith(rootPath + File.separator) ? absPath.substring(rootPath.length() + 1) : name);
 
             if (child.isDirectory()) {
+                String lowerName = name.toLowerCase(Locale.US);
+                if (".thumbnails".equals(lowerName) || "thumbnails".equals(lowerName)) continue;
                 walkDirectory(child, rootPath, fileTypes, maxBytes, out, seenPaths, depth + 1);
             } else if (child.isFile()) {
                 long size = child.length();
-                if (size < 0 || size > maxBytes) continue;
+                if (size <= 0 || size > maxBytes) continue;
                 String normPath = absPath.toLowerCase(Locale.US);
                 if (!seenPaths.add(normPath)) continue;
 
@@ -478,7 +485,7 @@ public class FolderSyncEngine {
                 String name = (nameIdx >= 0) ? c.getString(nameIdx) : null;
                 if (name == null || name.isEmpty() || ".".equals(name) || "..".equals(name)) continue;
                 long size = (sizeIdx >= 0) ? c.getLong(sizeIdx) : 0L;
-                if (size < 0 || size > maxBytes) continue;
+                if (size <= 0 || size > maxBytes) continue;
                 long modifiedMs = (modIdx >= 0) ? (c.getLong(modIdx) * 1000L) : 0L;
                 String mime = (mimeIdx >= 0 && c.getString(mimeIdx) != null) ? c.getString(mimeIdx) : fallbackMime;
                 if ("vnd.android.document/directory".equalsIgnoreCase(mime)) continue;
@@ -536,7 +543,7 @@ public class FolderSyncEngine {
         MessageDigest digest = MessageDigest.getInstance("SHA-256");
         try (InputStream is = resolver.openInputStream(uri)) {
             if (is == null) throw new IOException("Unable to open input stream");
-            byte[] buf = new byte[65536];
+            byte[] buf = new byte[131072];
             int read;
             while ((read = is.read(buf)) != -1) {
                 digest.update(buf, 0, read);
@@ -594,7 +601,7 @@ public class FolderSyncEngine {
 
             try (InputStream is = context.getContentResolver().openInputStream(item.uri)) {
                 if (is == null) throw new IOException("Cannot read selected file");
-                byte[] buffer = new byte[65536];
+                byte[] buffer = new byte[131072];
                 int bytesRead;
                 while ((bytesRead = is.read(buffer)) != -1) {
                     dos.write(buffer, 0, bytesRead);
@@ -757,84 +764,105 @@ public class FolderSyncEngine {
 
         if (gentle) {
             Collections.sort(candidates, Comparator.comparingLong(c -> c.size));
+        } else {
+            Collections.sort(candidates, (a, b) -> Long.compare(b.lastModified, a.lastModified));
         }
 
         JSONObject deltaMap = store.getDeltaMap();
         ContentResolver resolver = context.getContentResolver();
-        int total = candidates.size();
-        int index = 0;
         int batchFileLimit = gentle ? store.getBatchMaxFiles() : Integer.MAX_VALUE;
         long batchByteLimit = gentle ? ((long) store.getBatchMaxMb() * 1024L * 1024L) : Long.MAX_VALUE;
-        int throttleDelayMs = gentle ? store.getThrottleDelayMs() : 50;
-        long uploadedBytesThisRun = 0L;
-        boolean batchCapped = false;
 
+        // Fast O(1) delta pre-filter so unchanged files don't enter upload queue
+        List<CandidateFile> pending = new ArrayList<>();
         for (CandidateFile item : candidates) {
-            index++;
-            if (!manualTrigger && store.isPaused()) {
-                result.summary = "Paused mid-sync";
-                break;
-            }
-            if (stopCheck != null && stopCheck.shouldStop()) {
-                result.retryRecommended = true;
-                result.summary = "Resuming remaining files in next background batch";
-                break;
-            }
-
-            if (gentle && (result.uploaded >= batchFileLimit || (result.uploaded > 0 && uploadedBytesThisRun + item.size > batchByteLimit))) {
-                batchCapped = true;
-                break;
-            }
-
-            if (listener != null) {
-                listener.onProgress("Checking " + item.relativePath, index, total);
-            }
-
             JSONObject prev = deltaMap.optJSONObject(item.deltaKey);
             if (prev != null && prev.optLong("lastModified", -1) == item.lastModified && prev.optLong("size", -1) == item.size) {
                 result.skipped++;
-                continue;
-            }
-
-            try {
-                String hash = computeSha256(resolver, item.uri);
-                if (prev != null && hash.equals(prev.optString("hash"))) {
-                    store.putDeltaEntry(item.deltaKey, hash, item.lastModified, item.size);
-                    result.skipped++;
-                    continue;
-                }
-
-                if (listener != null) {
-                    listener.onProgress("Uploading " + item.relativePath + " (" + index + "/" + total + ")", index, total);
-                }
-
-                uploadSingleFile(context, store, item, hash);
-                store.putDeltaEntry(item.deltaKey, hash, item.lastModified, item.size);
-                store.appendLog(nowIso(), item.folderName, item.relativePath, item.size, "uploaded", "Synced to studio");
-                result.uploaded++;
-                uploadedBytesThisRun += item.size;
-
-                if (throttleDelayMs > 0) {
-                    try {
-                        Thread.sleep(throttleDelayMs);
-                    } catch (InterruptedException ie) {
-                        Thread.currentThread().interrupt();
-                        break;
-                    }
-                }
-            } catch (Exception e) {
-                store.appendLog(nowIso(), item.folderName, item.relativePath, item.size, "failed", e.getMessage());
-                result.failed++;
-                result.retryRecommended = true;
+            } else {
+                pending.add(item);
             }
         }
 
-        String status = result.failed > 0 ? "partial_error" : (batchCapped ? "throttled_batch" : "success");
+        int total = pending.size();
+        AtomicInteger processed = new AtomicInteger(0);
+        AtomicInteger uploadedCount = new AtomicInteger(0);
+        AtomicInteger skippedCount = new AtomicInteger(result.skipped);
+        AtomicInteger failedCount = new AtomicInteger(result.failed);
+        AtomicLong uploadedBytes = new AtomicLong(0L);
+        AtomicBoolean batchCapped = new AtomicBoolean(false);
+        AtomicBoolean stoppedEarly = new AtomicBoolean(false);
+
+        int poolSize = gentle ? 1 : 3;
+        ExecutorService pool = Executors.newFixedThreadPool(poolSize);
+        List<Future<?>> futures = new ArrayList<>();
+
+        for (CandidateFile item : pending) {
+            futures.add(pool.submit(() -> {
+                if (stoppedEarly.get() || batchCapped.get()) return;
+                if (!manualTrigger && store.isPaused()) {
+                    stoppedEarly.set(true);
+                    return;
+                }
+                if (stopCheck != null && stopCheck.shouldStop()) {
+                    result.retryRecommended = true;
+                    stoppedEarly.set(true);
+                    return;
+                }
+                if (gentle && (uploadedCount.get() >= batchFileLimit || (uploadedCount.get() > 0 && uploadedBytes.get() + item.size > batchByteLimit))) {
+                    batchCapped.set(true);
+                    return;
+                }
+
+                int curIdx = processed.incrementAndGet();
+                try {
+                    String hash = computeSha256(resolver, item.uri);
+                    JSONObject prev = deltaMap.optJSONObject(item.deltaKey);
+                    if (prev != null && hash.equals(prev.optString("hash"))) {
+                        store.putDeltaEntry(item.deltaKey, hash, item.lastModified, item.size, false);
+                        skippedCount.incrementAndGet();
+                        return;
+                    }
+
+                    if (listener != null) {
+                        listener.onProgress("Uploading " + item.relativePath + " (" + curIdx + "/" + total + ")", curIdx, total);
+                    }
+
+                    uploadSingleFile(context, store, item, hash);
+                    store.putDeltaEntry(item.deltaKey, hash, item.lastModified, item.size, false);
+                    store.appendLog(nowIso(), item.folderName, item.relativePath, item.size, "uploaded", "Synced to studio");
+                    int done = uploadedCount.incrementAndGet();
+                    uploadedBytes.addAndGet(item.size);
+                    if (done % 10 == 0) {
+                        store.flushDeltaMap();
+                    }
+                } catch (Exception e) {
+                    store.appendLog(nowIso(), item.folderName, item.relativePath, item.size, "failed", e.getMessage());
+                    failedCount.incrementAndGet();
+                    result.retryRecommended = true;
+                }
+            }));
+        }
+
+        pool.shutdown();
+        for (Future<?> f : futures) {
+            try {
+                f.get();
+            } catch (Exception ignored) {
+            }
+        }
+        store.flushDeltaMap();
+
+        result.uploaded = uploadedCount.get();
+        result.skipped = skippedCount.get();
+        result.failed = failedCount.get();
+
+        String status = result.failed > 0 ? "partial_error" : (batchCapped.get() ? "throttled_batch" : "success");
         result.summary = "Uploaded " + result.uploaded + ", skipped " + result.skipped + ", failed " + result.failed
-            + (batchCapped ? " (paused batch to save battery; remaining files queued for next cycle)" : "");
+            + (batchCapped.get() ? " (paused batch to save battery; remaining files queued for next cycle)" : "");
         store.setLastSync(nowIso(), status);
-        if (result.uploaded > 0 || result.failed > 0 || batchCapped) {
-            store.appendLog(nowIso(), "Studio Sync", "Batch Summary", uploadedBytesThisRun, status, result.summary);
+        if (result.uploaded > 0 || result.failed > 0 || batchCapped.get()) {
+            store.appendLog(nowIso(), "Studio Sync", "Batch Summary", uploadedBytes.get(), status, result.summary);
         }
         return result;
     }

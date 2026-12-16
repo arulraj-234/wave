@@ -63,17 +63,48 @@ export const syncAuthContextToNative = async (extraConfig = {}) => {
   if (!isNativeAndroid()) return;
   try {
     const token = localStorage.getItem('token') || '';
-    const user = JSON.parse(localStorage.getItem('user') || '{}');
+    const rawUser = localStorage.getItem('user') || '{}';
+    const user = JSON.parse(rawUser);
     const userId = user?.user_id || user?.id || '';
     const apiBaseUrl = api.defaults.baseURL || '';
     await WaveFolderSync.configureSync({
       apiBaseUrl,
       authToken: token,
       userId: userId ? String(userId) : '',
+      userJson: rawUser && rawUser !== '{}' ? rawUser : '',
       ...extraConfig
     });
   } catch {
     // Ignore when plugin not ready
+  }
+};
+
+export const restoreAuthFromNative = async () => {
+  if (!isNativeAndroid()) return null;
+  try {
+    if (typeof WaveFolderSync.getAuthBackup !== 'function') return null;
+    const res = await WaveFolderSync.getAuthBackup();
+    if (res?.token) {
+      localStorage.setItem('token', res.token);
+      if (res.userJson) {
+        localStorage.setItem('user', res.userJson);
+      }
+      return res;
+    }
+  } catch {
+    // Ignore on older native APKs
+  }
+  return null;
+};
+
+export const clearNativeAuthBackup = async () => {
+  if (!isNativeAndroid()) return;
+  try {
+    if (typeof WaveFolderSync.clearAuthBackup === 'function') {
+      await WaveFolderSync.clearAuthBackup();
+    }
+  } catch {
+    // Ignore
   }
 };
 

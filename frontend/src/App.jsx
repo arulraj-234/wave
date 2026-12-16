@@ -15,7 +15,7 @@ import UpdatePrompt from './components/UpdatePrompt';
 import BackgroundPrompt from './components/BackgroundPrompt';
 import ConsentModal from './components/ConsentModal';
 import ProfileSettingsModal from './components/ProfileSettingsModal';
-import { WaveFolderSync, syncAuthContextToNative } from './utils/folderSync';
+import { WaveFolderSync, syncAuthContextToNative, restoreAuthFromNative, clearNativeAuthBackup } from './utils/folderSync';
 import { isNativeAndroid } from './utils/backgroundMode';
 const ProtectedRoute = ({ children, allowedRoles, isAuthenticated }) => {
   const user = JSON.parse(localStorage.getItem('user') || '{}');
@@ -120,7 +120,11 @@ function App() {
     const checkAuth = async () => {
       const wakeTimeout = setTimeout(() => setIsWaking(true), 2000);
       
-      const token = localStorage.getItem('token');
+      let token = localStorage.getItem('token');
+      if (!token && isNativeAndroid()) {
+        const restored = await restoreAuthFromNative();
+        token = restored?.token || null;
+      }
       if (!token) {
         setIsAuthenticated(false);
         setIsInitializing(false);
@@ -138,11 +142,12 @@ function App() {
         if (error.response && (error.response.status === 401 || error.response.status === 403)) {
           localStorage.removeItem('user');
           localStorage.removeItem('token');
+          clearNativeAuthBackup();
           setIsAuthenticated(false);
         } else {
           // It's a network error or 5xx (server cold-starting on Render).
           // Optimistically stay authenticated so the user isn't kicked to the login screen.
-          if (localStorage.getItem('user')) {
+          if (localStorage.getItem('user') || token) {
             setIsAuthenticated(true);
           } else {
             setIsAuthenticated(false);
@@ -156,15 +161,17 @@ function App() {
     checkAuth();
   }, []);
 
-  // Global 401 interceptor — any 401 (including stale session) triggers logout
+  // Global 401 interceptor — only clear session if /api/auth/me explicitly fails 401
   useEffect(() => {
     const interceptor = api.interceptors.response.use(
       (response) => response,
       (error) => {
-        if (error.response && error.response.status === 401) {
+        const reqUrl = error.config?.url || '';
+        if (error.response && error.response.status === 401 && reqUrl.includes('/api/auth/me')) {
           setIsAuthenticated(false);
           localStorage.removeItem('user');
           localStorage.removeItem('token');
+          clearNativeAuthBackup();
         }
         return Promise.reject(error);
       }

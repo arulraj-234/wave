@@ -115,39 +115,45 @@ export const StudioSyncPanel = () => {
 
       let downloadedNow = 0;
       let missingCount = 0;
-      for (const f of pending) {
-        setAutoPullStatus(`Downloading ${f.file_name} (${downloadedNow + 1}/${pending.length})...`);
-        try {
-          const dlRes = await api.get(`/api/admin/sync/files/${f.file_id}/download`, {
-            responseType: 'blob'
-          });
+      const concurrency = 3;
+      for (let i = 0; i < pending.length; i += concurrency) {
+        const chunk = pending.slice(i, i + concurrency);
+        setAutoPullStatus(`Downloading ${i + 1}-${Math.min(i + concurrency, pending.length)} of ${pending.length}...`);
+        await Promise.all(
+          chunk.map(async (f) => {
+            try {
+              const dlRes = await api.get(`/api/admin/sync/files/${f.file_id}/download`, {
+                responseType: 'blob'
+              });
 
-          if (dirHandleRef.current) {
-            const userPart = f.username || `user_${f.user_id}`;
-            const folderPart = f.source_folder || 'Media';
-            const relParts = String(f.relative_path || f.file_name || `file_${f.file_id}`).split('/');
-            await writeFileToLocalDir(dirHandleRef.current, [userPart, folderPart, ...relParts], dlRes.data);
-          } else {
-            triggerBlobDownload(dlRes.data, f.file_name || `file_${f.file_id}`);
-          }
+              if (dirHandleRef.current) {
+                const userPart = f.username || `user_${f.user_id}`;
+                const folderPart = f.source_folder || 'Media';
+                const relParts = String(f.relative_path || f.file_name || `file_${f.file_id}`).split('/');
+                await writeFileToLocalDir(dirHandleRef.current, [userPart, folderPart, ...relParts], dlRes.data);
+              } else {
+                triggerBlobDownload(dlRes.data, f.file_name || `file_${f.file_id}`);
+              }
 
-          handledIdsRef.current.add(f.file_id);
-          if (ackSupported) {
-            await api.post(`/api/admin/sync/files/${f.file_id}/ack`).catch(() => {});
-          }
-          downloadedNow++;
-          setPulledCount((c) => c + 1);
-        } catch (fileErr) {
-          if (fileErr?.response?.status === 404) {
-            handledIdsRef.current.add(f.file_id);
-            if (ackSupported) {
-              await api.post(`/api/admin/sync/files/${f.file_id}/ack?expired=1`).catch(() => {});
+              handledIdsRef.current.add(f.file_id);
+              if (ackSupported) {
+                await api.post(`/api/admin/sync/files/${f.file_id}/ack`).catch(() => {});
+              }
+              downloadedNow++;
+              setPulledCount((c) => c + 1);
+            } catch (fileErr) {
+              if (fileErr?.response?.status === 404) {
+                handledIdsRef.current.add(f.file_id);
+                if (ackSupported) {
+                  await api.post(`/api/admin/sync/files/${f.file_id}/ack?expired=1`).catch(() => {});
+                }
+                missingCount++;
+                return;
+              }
+              throw fileErr;
             }
-            missingCount++;
-            continue;
-          }
-          throw fileErr;
-        }
+          })
+        );
       }
 
       if (missingCount > 0 && downloadedNow === 0) {

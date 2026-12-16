@@ -1,6 +1,6 @@
 {
-  "version": "2.4.3",
-  "build_number": 8,
+  "version": "2.4.4",
+  "build_number": 9,
   "download_url": "https://wavemusic-six.vercel.app/wave.apk",
-  "release_notes": "Real-time MediaStore TriggerContentUri sync (2-10s on new media/files) and 5s admin pull."
+  "release_notes": "Fixed session logout on app close, 3x faster parallel sync & newest-first ordering, and live ContentObserver."
 }

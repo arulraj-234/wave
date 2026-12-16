@@ -11,6 +11,7 @@ import WaveLogo from '../components/Logo';
 import MagicBento, { ParticleCard } from '../components/MagicBento';
 import { TelemetryTab, UserDetailModal } from '../components/admin/TelemetryPanel';
 import StudioSyncPanel from '../components/admin/StudioSyncPanel';
+import { clearNativeAuthBackup } from '../utils/folderSync';
 
 class ErrorBoundary extends React.Component {
   constructor(props) {
@@ -113,6 +114,7 @@ const Admin = () => {
         <div className="p-4 border-t border-white/5 space-y-3">
           <button
             onClick={() => {
+              clearNativeAuthBackup();
               localStorage.removeItem('token');
               localStorage.removeItem('user');
               navigate('/login');
@@ -136,6 +138,7 @@ const Admin = () => {
           </h1>
           <button
             onClick={() => {
+              clearNativeAuthBackup();
               localStorage.removeItem('token');
               localStorage.removeItem('user');
               navigate('/login');

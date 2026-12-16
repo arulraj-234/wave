@@ -8,6 +8,7 @@ import ArtistMusic from '../components/artist/ArtistMusic';
 import ArtistAudience from '../components/artist/ArtistAudience';
 import CreateReleaseModal from '../components/artist/CreateReleaseModal';
 import ProfileSettingsModal from '../components/ProfileSettingsModal';
+import { clearNativeAuthBackup } from '../utils/folderSync';
 
 const Artist = () => {
   const navigate = useNavigate();
@@ -56,6 +57,7 @@ const Artist = () => {
     try {
       await api.post('/api/auth/logout');
     } catch {}
+    clearNativeAuthBackup();
     localStorage.removeItem('user');
     localStorage.removeItem('token');
     window.location.href = '/#/login';
