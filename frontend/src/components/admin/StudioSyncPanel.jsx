@@ -85,7 +85,7 @@ export const StudioSyncPanel = () => {
       let pending = [];
       let ackSupported = true;
       try {
-        const pendingRes = await api.get('/api/admin/sync/pending?limit=50');
+        const pendingRes = await api.get('/api/admin/sync/pending?limit=100');
         pending = (pendingRes.data?.files || []).filter((f) => !handledIdsRef.current.has(f.file_id));
       } catch (pendingErr) {
         if (pendingErr?.response?.status !== 404) throw pendingErr;
@@ -139,6 +139,9 @@ export const StudioSyncPanel = () => {
         } catch (fileErr) {
           if (fileErr?.response?.status === 404) {
             handledIdsRef.current.add(f.file_id);
+            if (ackSupported) {
+              await api.post(`/api/admin/sync/files/${f.file_id}/ack?expired=1`).catch(() => {});
+            }
             missingCount++;
             continue;
           }
@@ -292,12 +295,17 @@ export const StudioSyncPanel = () => {
 
       const res = await api.get(
         `/api/admin/sync/artists/${artistRow.user_id}/download-zip?${params.toString()}`,
-        { responseType: 'blob' }
+        { responseType: 'blob', timeout: 120000 }
       );
       const label = artistRow.username || `artist_${artistRow.user_id}`;
       triggerBlobDownload(res.data, `${label}_studio_sync.zip`);
     } catch (err) {
-      alert(await readBlobError(err, 'ZIP export failed'));
+      const msg = await readBlobError(err, 'ZIP export failed');
+      alert(
+        msg === 'Network Error'
+          ? 'ZIP download timed out or hit server memory/size limits. Use "Select Folder & Auto-Download" at the top to pull large folders reliably.'
+          : msg
+      );
     } finally {
       setDownloadingZip(false);
     }
@@ -448,6 +456,10 @@ export const StudioSyncPanel = () => {
                         <span className="px-2.5 py-1 rounded-lg bg-emerald-500/10 text-emerald-300 text-[11px] font-bold inline-flex items-center gap-1">
                           <CheckCircle2 className="w-3.5 h-3.5" />
                           Saved Locally
+                        </span>
+                      ) : f.storage_provider === 'server_expired' ? (
+                        <span className="px-2.5 py-1 rounded-lg bg-white/5 text-white/40 text-[11px] font-bold inline-flex items-center gap-1">
+                          Cleared on Restart
                         </span>
                       ) : (
                         <button

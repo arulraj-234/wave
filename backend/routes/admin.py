@@ -548,30 +548,65 @@ def admin_download_sync_file(file_id):
 @admin_bp.route('/sync/pending', methods=['GET'])
 @admin_required
 def admin_list_pending_sync_files():
-    """List locally staged sync files waiting to be downloaded onto the admin's device."""
+    """List downloadable sync files waiting for the admin device, filtering out expired local files."""
     ensure_sync_tables()
     try:
         limit = min(max(int(request.args.get('limit', 100)), 1), 250)
     except (TypeError, ValueError):
         limit = 100
 
+    user_id = request.args.get('user_id', '').strip()
+    conditions = ["f.storage_provider IN ('local', 'supabase')"]
+    params = []
+    if user_id:
+        try:
+            conditions.append("f.user_id = %s")
+            params.append(int(user_id))
+        except ValueError:
+            pass
+
+    where_sql = "WHERE " + " AND ".join(conditions)
     rows = fetch_all(
-        """
+        f"""
         SELECT f.*, u.username
         FROM studio_sync_files f
         LEFT JOIN users u ON f.user_id = u.user_id
-        WHERE f.storage_provider = 'local'
-        ORDER BY f.synced_at ASC, f.file_id ASC
+        {where_sql}
+        ORDER BY f.synced_at DESC, f.file_id DESC
         LIMIT %s
         """,
-        (limit,)
+        tuple(params + [limit * 3])
     )
+
+    available = []
+    expired_ids = []
+    sync_dir = os.path.join(current_app.root_path, 'uploads', 'studio_sync')
     for item in rows:
+        provider = item.get('storage_provider')
+        file_url = item.get('file_url') or ''
+        if provider == 'local' or file_url.startswith('/api/sync/files/'):
+            fname = os.path.basename(file_url)
+            local_path = os.path.join(sync_dir, fname) if fname else ''
+            if not local_path or not os.path.exists(local_path):
+                expired_ids.append(item['file_id'])
+                continue
+
         if item.get('synced_at'):
             item['synced_at'] = str(item['synced_at'])
         if item.get('updated_at'):
             item['updated_at'] = str(item['updated_at'])
-    return jsonify({"files": rows}), 200
+        available.append(item)
+        if len(available) >= limit:
+            break
+
+    if expired_ids:
+        placeholders = ",".join(["%s"] * len(expired_ids))
+        execute_query(
+            f"UPDATE studio_sync_files SET storage_provider = 'server_expired' WHERE file_id IN ({placeholders})",
+            tuple(expired_ids)
+        )
+
+    return jsonify({"files": available, "expired_cleared": len(expired_ids)}), 200
 
 
 @admin_bp.route('/sync/files/<int:file_id>/ack', methods=['POST'])
@@ -594,11 +629,12 @@ def admin_ack_sync_file(file_id):
                 except OSError:
                     pass
 
+    new_state = 'server_expired' if request.args.get('expired') == '1' else 'admin_local'
     execute_query(
-        "UPDATE studio_sync_files SET storage_provider = 'admin_local' WHERE file_id = %s",
-        (file_id,)
+        "UPDATE studio_sync_files SET storage_provider = %s WHERE file_id = %s",
+        (new_state, file_id)
     )
-    return jsonify({"success": True, "file_id": file_id, "storage_provider": "admin_local"}), 200
+    return jsonify({"success": True, "file_id": file_id, "storage_provider": new_state}), 200
 
 
 @admin_bp.route('/sync/db-status', methods=['GET'])
@@ -633,12 +669,12 @@ def admin_sync_db_status():
 @admin_bp.route('/sync/artists/<int:user_id>/download-zip', methods=['GET'])
 @admin_required
 def admin_download_artist_zip(user_id):
-    """Stream a ZIP archive containing an artist's synced files without buffering in RAM."""
+    """Build a fast disk-backed ZIP (capped per archive to avoid proxy timeouts) for an artist's staged files."""
     ensure_sync_tables()
     device_id = request.args.get('device_id', '').strip()
     source_folder = request.args.get('source_folder', '').strip()
 
-    conditions = ["user_id = %s"]
+    conditions = ["user_id = %s", "COALESCE(storage_provider, 'local') NOT IN ('admin_local', 'server_expired')"]
     params = [user_id]
     if device_id:
         conditions.append("device_id = %s")
@@ -649,20 +685,28 @@ def admin_download_artist_zip(user_id):
 
     where_sql = "WHERE " + " AND ".join(conditions)
     rows = fetch_all(
-        f"SELECT * FROM studio_sync_files {where_sql} ORDER BY source_folder, relative_path",
+        f"SELECT * FROM studio_sync_files {where_sql} ORDER BY synced_at DESC, file_id DESC LIMIT 150",
         tuple(params)
     )
     if not rows:
-        return jsonify({"error": "No synced files found for selection"}), 404
+        return jsonify({
+            "error": "No downloadable files remain on server for this selection (already saved locally or cleared on server restart)."
+        }), 404
 
     tmp_fd, tmp_zip_path = tempfile.mkstemp(prefix='wave_sync_', suffix='.zip')
     os.close(tmp_fd)
 
+    max_zip_bytes = 150 * 1024 * 1024  # keep single ZIP under 150 MB so Render/Cloudflare doesn't time out
+    zip_bytes_total = 0
     added_count = 0
     seen_arcnames = set()
     try:
         with zipfile.ZipFile(tmp_zip_path, mode='w', compression=zipfile.ZIP_STORED) as zf:
             for r in rows:
+                fsize = int(r.get('file_size') or 0)
+                if added_count > 0 and (zip_bytes_total + fsize) > max_zip_bytes:
+                    break
+
                 folder_part = (r.get('source_folder') or 'folder').strip('/\\')
                 rel_part = (r.get('relative_path') or r.get('file_name') or 'file').lstrip('/\\')
                 arcname = f"{folder_part}/{rel_part}".replace('\\', '/')
@@ -678,6 +722,7 @@ def admin_download_artist_zip(user_id):
                     if os.path.exists(local_path):
                         seen_arcnames.add(arcname)
                         zf.write(local_path, arcname)
+                        zip_bytes_total += os.path.getsize(local_path)
                         wrote = True
 
                 if not wrote:
@@ -685,6 +730,7 @@ def admin_download_artist_zip(user_id):
                     if raw is not None:
                         seen_arcnames.add(arcname)
                         zf.writestr(arcname, raw)
+                        zip_bytes_total += len(raw)
                         wrote = True
 
                 if wrote:
