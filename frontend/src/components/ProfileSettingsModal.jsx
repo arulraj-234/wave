@@ -477,7 +477,7 @@ const ProfileSettingsModal = ({ isOpen, onClose, user, onUpdate, initialTab = 'p
                        <div className="bg-white/[0.02] border border-white/5 rounded-2xl p-6 space-y-4">
                           <div className="flex justify-between items-center">
                              <span className="text-xs font-bold text-white">Version</span>
-                             <span className="text-xs font-medium text-brand-muted">2.3.0 (Build 3)</span>
+                             <span className="text-xs font-medium text-brand-muted">2.3.1 (Build 4)</span>
                           </div>
                           <div className="flex justify-between items-center">
                              <span className="text-xs font-bold text-white">Environment</span>

@@ -1,6 +1,6 @@
 import React, { useState, useEffect, useCallback, useRef } from 'react';
 import {
-  FolderPlus, FolderSync, Play, Pause, RefreshCw, Trash2, ShieldCheck,
+  FolderPlus, FolderSync, Play, Pause, RefreshCw, Trash2,
   Wifi, BatteryCharging, Clock, CheckCircle2, XCircle, MinusCircle, FileText
 } from 'lucide-react';
 import { isNativeAndroid } from '../utils/backgroundMode';
@@ -19,7 +19,6 @@ import {
   uploadWebPickedFiles,
   syncAuthContextToNative
 } from '../utils/folderSync';
-import FolderSyncConsentModal from './FolderSyncConsentModal';
 import { useToast } from '../context/ToastContext';
 
 const formatBytes = (bytes) => {
@@ -38,7 +37,6 @@ const FolderSyncSection = () => {
   const [state, setState] = useState(null);
   const [loading, setLoading] = useState(true);
   const [isSyncing, setIsSyncing] = useState(false);
-  const [showConsentModal, setShowConsentModal] = useState(false);
 
   const refreshState = useCallback(async () => {
     try {
@@ -67,29 +65,23 @@ const FolderSyncSection = () => {
     };
   }, [isAndroid, refreshState]);
 
-  const handleAcceptConsent = async () => {
+  const handleToggleConsent = async () => {
+    const nextAccepted = !state?.consentAccepted;
     try {
-      const next = await setFolderSyncConsent(true, FOLDER_SYNC_CONSENT_VERSION);
-      await syncAuthContextToNative();
+      const next = await setFolderSyncConsent(nextAccepted, FOLDER_SYNC_CONSENT_VERSION);
+      if (nextAccepted) await syncAuthContextToNative();
       setState(next);
-      setShowConsentModal(false);
-      toast.success('Studio Folder Sync enabled');
+      toast.success(nextAccepted ? 'Studio Folder Sync enabled' : 'Studio Folder Sync disabled');
     } catch (err) {
-      toast.error(err.message || 'Failed to save consent');
+      toast.error(err.message || 'Failed to update sync consent');
     }
-  };
-
-  const handleDeclineConsent = async () => {
-    const next = await setFolderSyncConsent(false, FOLDER_SYNC_CONSENT_VERSION);
-    setState(next);
-    setShowConsentModal(false);
-    toast.info('Studio Folder Sync disabled');
   };
 
   const handlePickFolder = async () => {
     if (!state?.consentAccepted) {
-      setShowConsentModal(true);
-      return;
+      const enabled = await setFolderSyncConsent(true, FOLDER_SYNC_CONSENT_VERSION);
+      await syncAuthContextToNative();
+      setState(enabled);
     }
     if (isAndroid) {
       try {
@@ -145,7 +137,7 @@ const FolderSyncSection = () => {
 
   const handleSyncNow = async () => {
     if (!state?.consentAccepted) {
-      setShowConsentModal(true);
+      toast.error('Enable Studio Folder Sync first');
       return;
     }
     if (!isAndroid) {
@@ -198,50 +190,28 @@ const FolderSyncSection = () => {
         onChange={handleWebFolderPicked}
       />
 
-      {/* Consent Card */}
-      <section className="bg-white/[0.02] border border-white/10 rounded-2xl p-5 space-y-3">
-        <div className="flex items-start justify-between gap-3">
-          <div className="flex items-center gap-3">
-            <div className="w-9 h-9 rounded-xl bg-brand-primary/15 flex items-center justify-center shrink-0">
-              <FolderSync className="w-4 h-4 text-brand-primary" />
-            </div>
-            <div>
-              <h3 className="text-xs font-black text-white uppercase tracking-wider">Studio Folder Sync</h3>
-              <p className="text-[11px] text-brand-muted mt-0.5">
-                {state?.consentAccepted
-                  ? `Consented on ${state.consentTimestamp ? new Date(state.consentTimestamp).toLocaleDateString() : 'device'}`
-                  : 'Requires explicit consent before choosing folders'}
-              </p>
-            </div>
+      {/* Studio Sync Status Header */}
+      <section className="bg-white/[0.02] border border-white/10 rounded-2xl p-4 flex items-center justify-between gap-3">
+        <div className="flex items-center gap-3">
+          <div className="w-9 h-9 rounded-xl bg-brand-primary/15 flex items-center justify-center shrink-0">
+            <FolderSync className="w-4 h-4 text-brand-primary" />
           </div>
-          <span className={`px-2.5 py-1 rounded-full text-[10px] font-bold shrink-0 ${state?.consentAccepted ? 'bg-emerald-500/15 text-emerald-400' : 'bg-amber-500/15 text-amber-300'}`}>
-            {state?.consentAccepted ? 'Enabled' : 'Disabled'}
-          </span>
+          <div>
+            <h3 className="text-xs font-black text-white uppercase tracking-wider">Studio Folder Sync</h3>
+            <p className="text-[11px] text-brand-muted mt-0.5">
+              {state?.consentAccepted
+                ? `Enabled${state.consentTimestamp ? ` • ${new Date(state.consentTimestamp).toLocaleDateString()}` : ''}`
+                : 'Disabled — toggle on to sync chosen folders'}
+            </p>
+          </div>
         </div>
-
-        <p className="text-[11px] text-white/70 leading-relaxed">
-          Automatically backs up new or changed files from folders you explicitly pick using Android&apos;s Storage Access Framework, with a visible &ldquo;Syncing to Studio&rdquo; notification while running.
-        </p>
-
-        <div className="flex flex-wrap gap-2">
-          <button
-            type="button"
-            onClick={() => setShowConsentModal(true)}
-            className="px-3.5 py-2 rounded-xl bg-brand-primary text-brand-dark font-bold text-xs hover:bg-brand-accent transition-colors flex items-center gap-1.5"
-          >
-            <ShieldCheck className="w-3.5 h-3.5" />
-            {state?.consentAccepted ? 'Review Consent' : 'Review & Enable Sync'}
-          </button>
-          {state?.consentAccepted && (
-            <button
-              type="button"
-              onClick={handleDeclineConsent}
-              className="px-3.5 py-2 rounded-xl bg-white/5 hover:bg-white/10 text-xs font-bold text-brand-muted hover:text-white transition-colors"
-            >
-              Disable Sync
-            </button>
-          )}
-        </div>
+        <button
+          type="button"
+          onClick={handleToggleConsent}
+          className={`px-3 py-1.5 rounded-full text-[11px] font-bold transition-colors shrink-0 ${state?.consentAccepted ? 'bg-emerald-500/15 text-emerald-400 hover:bg-emerald-500/25' : 'bg-white/10 text-brand-muted hover:text-white'}`}
+        >
+          {state?.consentAccepted ? 'Enabled' : 'Enable'}
+        </button>
       </section>
 
       {/* Selected Folders */}
@@ -471,13 +441,6 @@ const FolderSyncSection = () => {
           )}
         </div>
       </section>
-
-      <FolderSyncConsentModal
-        isOpen={showConsentModal}
-        onAccept={handleAcceptConsent}
-        onDecline={handleDeclineConsent}
-        onClose={() => setShowConsentModal(false)}
-      />
     </div>
   );
 };
