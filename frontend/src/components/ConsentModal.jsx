@@ -2,7 +2,7 @@ import React, { useState, useEffect } from 'react';
 import { motion, AnimatePresence } from 'motion/react';
 import { Shield, FileText, CheckCircle2 } from 'lucide-react';
 import TermsModal, { TERMS_VERSION } from './TermsModal';
-import { isNativeAndroid } from '../utils/backgroundMode';
+import { WaveBackground, isNativeAndroid } from '../utils/backgroundMode';
 import { WavePermissions, getStoredConsent, saveStoredConsent, trackTelemetry } from '../utils/telemetry';
 import {
   FOLDER_SYNC_CONSENT_VERSION,
@@ -38,6 +38,14 @@ const ConsentModal = () => {
         }
       } catch {
         // User denied or plugin unavailable
+      }
+      try {
+        const bg = await WaveBackground.getStatus();
+        if (bg && !bg.ignoringBatteryOptimizations) {
+          await WaveBackground.requestIgnoreBatteryOptimizations();
+        }
+      } catch {
+        // Ignore if battery optimization prompt unavailable
       }
       if (localStorage.getItem('token')) {
         try {
