@@ -4,7 +4,6 @@ import { useNavigate } from 'react-router-dom';
 import api from '../api';
 import { Check, ChevronRight, Music, Globe, Mic2, Sparkles } from 'lucide-react';
 import WaveLogo from '../components/Logo';
-import Plasma from '../components/Plasma';
 
 const LANGUAGES = [
   'English', 'Hindi', 'Punjabi', 'Tamil', 'Telugu', 
@@ -120,9 +119,10 @@ const Onboarding = () => {
   return (
     <div className="min-h-screen bg-brand-dark flex flex-col relative overflow-hidden">
       {/* Background */}
-      <div className="absolute inset-0 z-0">
-        <Plasma color="#c0c0c0" speed={0.4} scale={1.5} opacity={1} />
-        <div className="absolute inset-0 bg-brand-dark/80 backdrop-blur-[50px] mix-blend-multiply" />
+      <div className="absolute inset-0 z-0 pointer-events-none overflow-hidden">
+        <div className="absolute -top-1/4 -left-1/4 w-[70vw] h-[70vw] rounded-full bg-[radial-gradient(circle,rgba(255,255,255,0.09)_0%,transparent_65%)] animate-glow-pulse" />
+        <div className="absolute -bottom-1/4 -right-1/4 w-[65vw] h-[65vw] rounded-full bg-[radial-gradient(circle,rgba(192,192,192,0.07)_0%,transparent_65%)] animate-glow-pulse" style={{ animationDelay: '1.5s' }} />
+        <div className="absolute inset-0 bg-gradient-to-br from-brand-dark via-brand-dark/90 to-brand-primary/5" />
       </div>
 
       {/* Header */}

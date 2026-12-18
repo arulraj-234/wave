@@ -10,7 +10,6 @@ import ListenerStats from './ListenerStats';
 import Sidebar from '../components/Sidebar';
 import BottomPlayer from '../components/BottomPlayer';
 import SongCard from '../components/SongCard';
-import MagicBento, { ParticleCard } from '../components/MagicBento';
 import WaveLogo from '../components/Logo';
 import ProfileSettingsModal from '../components/ProfileSettingsModal';
 import UserMenu from '../components/UserMenu';
@@ -31,8 +30,27 @@ const Dashboard = ({ defaultView = 'home' }) => {
   const location = useLocation();
   const params = useParams();
   const user = JSON.parse(localStorage.getItem('user') || '{}');
+  const cachePrefix = `wave_home_cache_${user.id || 'guest'}_`;
+  const readCache = (key, fallback) => {
+    try {
+      const raw = localStorage.getItem(cachePrefix + key);
+      if (!raw) return fallback;
+      const parsed = JSON.parse(raw);
+      return parsed?.data ?? fallback;
+    } catch {
+      return fallback;
+    }
+  };
+  const writeCache = (key, data) => {
+    try {
+      localStorage.setItem(cachePrefix + key, JSON.stringify({ data, ts: Date.now() }));
+    } catch {
+      // ignore quota errors
+    }
+  };
+
   const [songs, setSongs] = useState([]);
-  const [recentSongs, setRecentSongs] = useState([]);
+  const [recentSongs, setRecentSongs] = useState(() => readCache('recent', []));
   const [isLoading, setIsLoading] = useState(true);
   const [likedSongsData, setLikedSongsData] = useState([]);
   const [playlistInfo, setPlaylistInfo] = useState(null);
@@ -40,19 +58,19 @@ const Dashboard = ({ defaultView = 'home' }) => {
   const [listenerStats, setListenerStats] = useState(null);
   const [isFollowing, setIsFollowing] = useState(false);
 
-  // New home page state
-  const [homeContent, setHomeContent] = useState(null);
-  const [recommendations, setRecommendations] = useState([]);
-  const [followedArtists, setFollowedArtists] = useState([]);
-  const [trendingSongs, setTrendingSongs] = useState([]);
+  // New home page state (hydrated from localStorage for instant paint)
+  const [homeContent, setHomeContent] = useState(() => readCache('home', null));
+  const [recommendations, setRecommendations] = useState(() => readCache('recs', []));
+  const [followedArtists, setFollowedArtists] = useState(() => readCache('followed', []));
+  const [trendingSongs, setTrendingSongs] = useState(() => readCache('trending', []));
   
-  // Individual loading states for progressive hydration
-  const [loadingStates, setLoadingStates] = useState({
-    recent: true,
-    home: true,
-    recommendations: true,
-    followed: true
-  });
+  // Individual loading states for progressive hydration (skip skeleton if cached)
+  const [loadingStates, setLoadingStates] = useState(() => ({
+    recent: !readCache('recent', null)?.length,
+    home: !readCache('home', null),
+    recommendations: !readCache('recs', null)?.length,
+    followed: !readCache('followed', null)?.length
+  }));
 
   const [importingId, setImportingId] = useState(null);
   const [isProfileModalOpen, setIsProfileModalOpen] = useState(false);
@@ -135,7 +153,9 @@ const Dashboard = ({ defaultView = 'home' }) => {
   const fetchRecentSongs = async () => {
     try {
       const response = await api.get(`/api/songs/recent/${user.id}`);
-      setRecentSongs(response.data.songs);
+      const next = response.data.songs || [];
+      setRecentSongs(next);
+      writeCache('recent', next);
     } catch (error) {
       console.error("Error fetching recent songs:", error);
     }
@@ -146,7 +166,10 @@ const Dashboard = ({ defaultView = 'home' }) => {
   const fetchHomeContent = async () => {
     try {
       const response = await api.get('/api/jiosaavn/home', { params: { user_id: user.id } });
-      setHomeContent(response.data.content);
+      if (response.data.content) {
+        setHomeContent(response.data.content);
+        writeCache('home', response.data.content);
+      }
     } catch (error) {
       console.error("Error fetching home content:", error);
     }
@@ -155,7 +178,9 @@ const Dashboard = ({ defaultView = 'home' }) => {
   const fetchRecommendations = async () => {
     try {
       const response = await api.get(`/api/songs/recommendations/${user.id}`);
-      setRecommendations(response.data.songs || []);
+      const next = response.data.songs || [];
+      setRecommendations(next);
+      if (next.length) writeCache('recs', next);
     } catch (error) {
       console.error("Error fetching recommendations:", error);
     }
@@ -164,7 +189,9 @@ const Dashboard = ({ defaultView = 'home' }) => {
   const fetchFollowedArtists = async () => {
     try {
       const response = await api.get(`/api/stats/following/${user.id}`);
-      setFollowedArtists(response.data.following || []);
+      const next = response.data.following || [];
+      setFollowedArtists(next);
+      writeCache('followed', next);
     } catch (error) {
       console.error("Error fetching followed artists:", error);
     }
@@ -173,7 +200,9 @@ const Dashboard = ({ defaultView = 'home' }) => {
   const fetchTrending = async () => {
     try {
       const response = await api.get('/api/stats/trending');
-      setTrendingSongs(response.data.songs || []);
+      const next = response.data.songs || [];
+      setTrendingSongs(next);
+      writeCache('trending', next);
     } catch (error) {
       console.error("Error fetching trending songs:", error);
     }

@@ -4,7 +4,6 @@ import { Link, useNavigate } from 'react-router-dom';
 import api from '../api';
 import { Lock, Mail, Eye, EyeOff, AlertTriangle } from 'lucide-react';
 import WaveLogo from '../components/Logo';
-import Plasma from '../components/Plasma';
 import { useToast } from '../context/ToastContext';
 import { trackTelemetry } from '../utils/telemetry';
 import { syncAuthContextToNative } from '../utils/folderSync';
@@ -83,12 +82,12 @@ const Login = ({ setAuth }) => {
 
   return (
     <div className="min-h-screen relative overflow-hidden bg-brand-dark flex items-center justify-center pt-safe">
-      {/* Full-page Plasma WebGL background */}
-      <div className="absolute inset-0 z-0 hidden md:block">
-        <Plasma color="#c0c0c0" speed={0.5} direction="forward" scale={1.2} opacity={1} mouseInteractive={false} />
+      {/* Lightweight CSS ambient backdrop (replaces heavy WebGL shader) */}
+      <div className="absolute inset-0 z-0 pointer-events-none overflow-hidden">
+        <div className="absolute -top-1/4 -left-1/4 w-[70vw] h-[70vw] rounded-full bg-[radial-gradient(circle,rgba(255,255,255,0.10)_0%,transparent_65%)] animate-glow-pulse" />
+        <div className="absolute -bottom-1/4 -right-1/4 w-[65vw] h-[65vw] rounded-full bg-[radial-gradient(circle,rgba(192,192,192,0.08)_0%,transparent_65%)] animate-glow-pulse" style={{ animationDelay: '1.5s' }} />
+        <div className="absolute inset-0 bg-gradient-to-br from-brand-dark via-brand-dark/90 to-brand-primary/5" />
       </div>
-      {/* Static gradient fallback for mobile */}
-      <div className="absolute inset-0 z-0 md:hidden bg-gradient-to-br from-brand-dark via-brand-dark/90 to-brand-primary/10"></div>
 
       {/* Centered form card */}
       <div className="relative z-10 w-full max-w-md px-4 md:px-8 py-4 animate-slide-up">

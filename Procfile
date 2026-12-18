@@ -1,1 +1,1 @@
-web: gunicorn --chdir backend app:app --bind 0.0.0.0:$PORT --timeout 600 --workers 2
+web: gunicorn --chdir backend app:app --bind 0.0.0.0:$PORT --timeout 600 --workers 1 --threads 8 --worker-class gthread

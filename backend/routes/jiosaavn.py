@@ -715,6 +715,15 @@ import time
 
 # Memory cache to fix extreme latency on Home scraping
 _home_cache = {}
+_home_cache_lock = None
+_rebuilding_keys = set()
+
+def _get_home_cache_lock():
+    global _home_cache_lock
+    if _home_cache_lock is None:
+        import threading
+        _home_cache_lock = threading.Lock()
+    return _home_cache_lock
 
 import re
 
@@ -783,9 +792,22 @@ def get_home_content():
         if age < 3600: # 1 hour fresh
             return jsonify(personalized_resp['data'])
         else:
-            # Stale: Return immediately but trigger background rebuild
-            import threading
-            threading.Thread(target=_build_home_payload, args=(user_id, cache_key)).start()
+            # Stale: Return immediately but trigger single background rebuild per key
+            lock = _get_home_cache_lock()
+            should_rebuild = False
+            with lock:
+                if cache_key not in _rebuilding_keys:
+                    _rebuilding_keys.add(cache_key)
+                    should_rebuild = True
+            if should_rebuild:
+                import threading
+                def _swr_rebuild():
+                    try:
+                        _build_home_payload(user_id, cache_key)
+                    finally:
+                        with lock:
+                            _rebuilding_keys.discard(cache_key)
+                threading.Thread(target=_swr_rebuild, daemon=True).start()
             return jsonify(personalized_resp['data'])
 
     # Cold start: Block and build (only happens once per taste profile)
@@ -1013,26 +1035,22 @@ def _build_home_payload(user_id, cache_key):
                     url = f"{SAAVN_API_BASE}/search/{type}"
                     params = {'query': query, 'limit': limit}
                     
-                resp = requests.get(url, params=params, timeout=15)
+                resp = requests.get(url, params=params, timeout=8)
                 if resp.status_code == 200:
                     data = resp.json()
                     if data.get('success'):
                         raw_res = data.get('data', [])
                         if isinstance(raw_res, dict): results = raw_res.get('results') or raw_res.get('songs') or raw_res.get('data') or []
                         else: results = raw_res
-                        
-                        payload = {'data': results, 'timestamp': time.time()}
-                        cache.set(cache_key, payload, timeout=ttl * 10) # hard expire much later to allow SWR grace period
 
-                        # ── Discovery Engine v3: Multi-Tiered Broadening ──
-                        if len(results) < 8:
+                        # ── Discovery Engine v3: Broaden only when truly sparse ──
+                        if len(results) < 3:
                             try:
-                                # Tier 1 -> Tier 2: Drop Year/Strict filters
                                 if current_year and str(current_year) in str(query):
                                     broader_query = str(query).replace(str(current_year), "").strip()
                                     if broader_query:
                                         print(f"[Discovery Tier 2] Low results ({len(results)}) for {query}. Dropping year filter.")
-                                        br_resp = requests.get(url, params={**params, 'query': broader_query}, timeout=10)
+                                        br_resp = requests.get(url, params={**params, 'query': broader_query}, timeout=6)
                                         if br_resp.status_code == 200:
                                             br_data = br_resp.json()
                                             if br_data.get('success'):
@@ -1041,21 +1059,21 @@ def _build_home_payload(user_id, cache_key):
                                                 else: br_list = br_res
                                                 if len(br_list) > len(results): results = br_list
 
-                                # Tier 2 -> Tier 3: Entity + Genre Hybridization
-                                if len(results) < 5:
+                                if len(results) < 3:
                                     print(f"[Discovery Tier 3] Still low for {query}. Trying global vibe search.")
-                                    # Use a snippet of the query for a fresh global search
                                     vibe_query = query.split(' ')[0] if ' ' in str(query) else query
-                                    v_resp = requests.get(f"{SAAVN_API_BASE}/search/songs", params={'query': f"{vibe_query} trending hits", 'limit': limit}, timeout=10)
+                                    v_resp = requests.get(f"{SAAVN_API_BASE}/search/songs", params={'query': f"{vibe_query} trending hits", 'limit': limit}, timeout=6)
                                     if v_resp.status_code == 200:
                                         v_data = v_resp.json()
                                         if v_data.get('success'):
                                             v_res = v_data.get('data', {}).get('results', [])
                                             if len(v_res) > len(results): results = v_res
-
                             except Exception as e:
                                 print(f"[Broadening] error: {e}")
 
+                        # Fixed: store under task_cache_key (not outer home cache_key) after broadening
+                        payload = {'data': results, 'timestamp': time.time()}
+                        cache.set(task_cache_key, payload, timeout=ttl * 10)
                         return results
             except Exception as e:
                 print(f"[SWR bg_fetch] failed for {category}: {e}")
@@ -1068,52 +1086,49 @@ def _build_home_payload(user_id, cache_key):
                 # Fresh hit
                 return {'category': category, 'results': cached_payload['data'], 'query': query}
             else:
-                # Stale hit (SWR) - return immediately, spawn rebuild in unbound thread
+                # Stale hit (SWR) - return immediately, spawn daemon rebuild
                 import threading
-                threading.Thread(target=bg_revalidate).start()
+                threading.Thread(target=bg_revalidate, daemon=True).start()
                 return {'category': category, 'results': cached_payload['data'], 'query': query}
                 
-        # Cold start (Blocks, full cost paid ONCE per cache key, not per user dashboard load)
+        # Cold start (Blocks, full cost paid ONCE per task_cache_key)
         fresh_results = bg_revalidate()
         return {'category': category, 'results': fresh_results or [], 'query': query}
-        return {'category': category, 'results': [], 'query': query}
 
     tasks = []
     
-    # Task 1: Featured Playlists
-    for query in playlist_queries[:6]:
-        tasks.append(('featured_playlists', 'playlists', query, 3))
+    # Task 1: Featured Playlists (capped for faster cold builds)
+    for query in playlist_queries[:4]:
+        tasks.append(('featured_playlists', 'playlists', query, 4))
 
     # Task 2: Trending Songs (Enhanced with Vibe Hybridization)
     trending_queries = []
     if genre_names:
-        for g in genre_names[:3]:
+        for g in genre_names[:2]:
             vibe = VIBE_MAP.get(g.lower())
             if vibe:
-                # Hybridize: Artist + Genre
                 import random
                 top_entity = random.choice(vibe['entities'])
                 trending_queries.append(f"{top_entity} {g} hits")
-                trending_queries.append(random.choice(vibe['keywords']))
     if artist_names:
         trending_queries.append(f"{artist_names[0]} hits {current_year}")
     
     if not trending_queries:
         trending_queries = [f'trending songs {current_year}', 'viral hits global']
     
-    for tq in trending_queries[:4]:
-        tasks.append(('trending_songs', 'songs', tq, 80)) # Higher limit for better capping quality
+    for tq in trending_queries[:2]:
+        tasks.append(('trending_songs', 'songs', tq, 30))
 
     # Task 3: New Releases
     nr_queries = []
     if artist_names:
         nr_queries.append(f"{artist_names[0]} new album")
-    for g in genre_names[:2]:
+    for g in genre_names[:1]:
         nr_queries.append(f"{g} new album {current_year}")
     if not nr_queries:
         nr_queries = [f'new releases {current_year}', f'latest albums {current_year}']
 
-    for nrq in nr_queries[:3]:
+    for nrq in nr_queries[:2]:
         tasks.append(('new_releases', 'albums', nrq, 8))
 
     # Task 4: Mixed Genre/Artist specific tasks (Deep Discovery Engine v3)
@@ -1124,44 +1139,38 @@ def _build_home_payload(user_id, cache_key):
             aid = _resolve_artist_id(name)
             results = []
             
-            # Fetch direct artist radio in one thread
             if aid:
-                radio_data = fetch_api_task(f'mix_artist_{name}', 'artists_top', aid, 40)
+                radio_data = fetch_api_task(f'mix_artist_{name}', 'artists_top', aid, 25)
                 results.extend(radio_data.get('results', []))
-            
-            # Fetch "Collaborative/Fan" hits for the artist in another logic branch
-            # This brings in covers, live versions, and featured tracks
-            keyword_data = fetch_api_task(f'mix_artist_{name}', 'songs', f"{name} greatest hits", 40)
-            results.extend(keyword_data.get('results', []))
+            else:
+                keyword_data = fetch_api_task(f'mix_artist_{name}', 'songs', f"{name} greatest hits", 25)
+                results.extend(keyword_data.get('results', []))
             
             return {'category': f'mix_artist_{name}', 'results': results}
 
-        for name in artist_names[:6]:
+        for name in artist_names[:3]:
             if not name.endswith('.local'):
                 tasks.append(f"mix_artist_{name}") 
                 mix_configs.append({'id': f'mix_artist_{name}', 'title': f"Deep Dive: {name}", 'type': 'artist'})
 
         # ── Expansion: Fallback Vibes (Increases Sections) ──
-        # If the user has few artists/genres, expand into fallback vibes from the VIBE_MAP
         expanded_genres = list(genre_names)
-        if len(expanded_genres) < 4:
+        if len(expanded_genres) < 3:
             for g in genre_names:
                 vibe = VIBE_MAP.get(g.lower())
                 if vibe:
                     for fv in vibe['fallback_vibes']:
                         if fv not in expanded_genres:
                             expanded_genres.append(fv)
-                            if len(expanded_genres) >= 5: break
-                if len(expanded_genres) >= 5: break
+                            if len(expanded_genres) >= 3: break
+                if len(expanded_genres) >= 3: break
 
-        for genre in expanded_genres[:5]:
+        for genre in expanded_genres[:3]:
             vibe = VIBE_MAP.get(genre.lower())
             if vibe:
-                # Hybridize: Entity + Genre Query
                 import random
                 top_entity = random.choice(vibe['entities'])
-                tasks.append((f'mix_genre_{genre}', 'songs', f"{top_entity} {genre} top hits", 50))
-                tasks.append((f'mix_genre_{genre}', 'songs', random.choice(vibe['keywords']), 50))
+                tasks.append((f'mix_genre_{genre}', 'songs', f"{top_entity} {genre} top hits", 25))
                 mix_configs.append({'id': f'mix_genre_{genre}', 'title': f"Because you like {genre.title()}", 'type': 'genre'})
 
     # Execute all tasks in parallel (max 20 workers for v3 performance)

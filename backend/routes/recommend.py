@@ -148,19 +148,20 @@ def playlist_generation():
 
 # ── JioSaavn Fallback Functions ──────────────────────────────────────────
 
-def _jiosaavn_fallback_home(user_id, count):
+def _jiosaavn_fallback_home_data(user_id, count):
     """
     When the local engine doesn't have enough data, use JioSaavn API
-    to generate recommendations based on the user's taste profile.
-    This is the same strategy the old system used, but cleaner.
+    in parallel to generate recommendations based on the user's taste profile.
+    Returns a plain dict (safe to cache or call from background threads).
     """
     import requests as ext_requests
+    from concurrent.futures import ThreadPoolExecutor, as_completed
     from config import Config
     from engine.ranker import get_dynamic_taste_profile
     from routes.jiosaavn import _normalize_song, _dedup_songs, get_preferred_quality
     import random
     
-    SAAVN_API_BASE = Config.SAAVN_API_URL
+    SAAVN_API_BASE = Config.SAAVN_API_URL.rstrip('/')
     profile = get_dynamic_taste_profile(user_id)
     pq = get_preferred_quality(user_id)
     
@@ -169,41 +170,45 @@ def _jiosaavn_fallback_home(user_id, count):
     for artist in profile.get('artists', [])[:3]:
         if not artist.endswith('@wave.local'):
             search_queries.append(artist)
-            search_queries.append(f"{artist} best")
     for genre in profile.get('genres', [])[:2]:
         search_queries.append(f"{genre} popular")
     
     if not search_queries:
         search_queries = ['trending songs', 'top hits 2026', 'viral hits']
     
-    seen_ids = set()
-    recommendations = []
-    
-    for query in search_queries[:6]:
+    def _fetch_query(query):
         try:
             resp = ext_requests.get(
                 f"{SAAVN_API_BASE}/search/songs",
-                params={'query': query, 'limit': 8},
-                timeout=60
+                params={'query': query, 'limit': 10},
+                timeout=8
             )
             data = resp.json()
             if data.get('success'):
                 raw_data = data.get('data', {})
                 results = raw_data.get('results', []) if isinstance(raw_data, dict) else []
-                for s in results:
-                    if isinstance(s, dict):
-                        norm = _normalize_song(s, pq)
-                        sid = norm.get('saavn_id', '')
-                        if sid and sid not in seen_ids:
-                            seen_ids.add(sid)
-                            recommendations.append(norm)
+                return [s for s in results if isinstance(s, dict)]
         except Exception:
-            continue
+            pass
+        return []
+
+    seen_ids = set()
+    recommendations = []
+    queries = search_queries[:4]
+    with ThreadPoolExecutor(max_workers=len(queries) or 1) as executor:
+        futures = [executor.submit(_fetch_query, q) for q in queries]
+        for future in as_completed(futures):
+            for s in future.result():
+                norm = _normalize_song(s, pq)
+                sid = norm.get('saavn_id', '')
+                if sid and sid not in seen_ids:
+                    seen_ids.add(sid)
+                    recommendations.append(norm)
     
     recommendations = _dedup_songs(recommendations)
     random.shuffle(recommendations)
     
-    return jsonify({
+    return {
         'success': True,
         'songs': recommendations[:count],
         'source': 'jiosaavn_fallback',
@@ -212,7 +217,11 @@ def _jiosaavn_fallback_home(user_id, count):
             'genres': profile.get('genres', []),
             'artists': [a for a in profile.get('artists', []) if not a.endswith('@wave.local')]
         }
-    })
+    }
+
+
+def _jiosaavn_fallback_home(user_id, count):
+    return jsonify(_jiosaavn_fallback_home_data(user_id, count))
 
 
 def _jiosaavn_fallback_queue(user_id, current_song_id, count):

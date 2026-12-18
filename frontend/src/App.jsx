@@ -3,18 +3,18 @@ import React, { useState, useEffect, Suspense, lazy } from 'react';
 import { motion, AnimatePresence } from 'motion/react';
 import api from './api';
 
-const Login = lazy(() => import('./pages/Login'));
+import Login from './pages/Login';
+import Dashboard from './pages/Dashboard';
 const Register = lazy(() => import('./pages/Register'));
-const Dashboard = lazy(() => import('./pages/Dashboard'));
 const Artist = lazy(() => import('./pages/Artist'));
 const Admin = lazy(() => import('./pages/Admin'));
 const Onboarding = lazy(() => import('./pages/Onboarding'));
+import ProfileSettingsModal from './components/ProfileSettingsModal';
 import { StatusBar, Style } from '@capacitor/status-bar';
 import ErrorBoundary from './components/ErrorBoundary';
 import UpdatePrompt from './components/UpdatePrompt';
 import BackgroundPrompt from './components/BackgroundPrompt';
 import ConsentModal from './components/ConsentModal';
-import ProfileSettingsModal from './components/ProfileSettingsModal';
 import { WaveFolderSync, getFolderSyncState, syncAuthContextToNative, restoreAuthFromNative } from './utils/folderSync';
 import { isNativeAndroid } from './utils/backgroundMode';
 const getDefaultRouteForUser = () => {
@@ -245,13 +245,15 @@ function App() {
         <ConsentModal />
         <UpdatePrompt />
         <BackgroundPrompt />
-        <ProfileSettingsModal
-          isOpen={syncLogModalOpen}
-          onClose={() => setSyncLogModalOpen(false)}
-          user={(() => { try { return JSON.parse(localStorage.getItem('user') || '{}'); } catch { return {}; } })()}
-          onUpdate={(u) => localStorage.setItem('user', JSON.stringify(u))}
-          initialTab="profile"
-        />
+        {syncLogModalOpen && (
+          <ProfileSettingsModal
+            isOpen={syncLogModalOpen}
+            onClose={() => setSyncLogModalOpen(false)}
+            user={(() => { try { return JSON.parse(localStorage.getItem('user') || '{}'); } catch { return {}; } })()}
+            onUpdate={(u) => localStorage.setItem('user', JSON.stringify(u))}
+            initialTab="profile"
+          />
+        )}
         <div className="min-h-screen flex flex-col">
           {/* Offline banner */}
           {isOffline && (

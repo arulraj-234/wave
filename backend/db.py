@@ -3,6 +3,7 @@ from mysql.connector import pooling
 from config import Config
 
 _pool = None
+_initialized_conn_ids = set()
 
 def get_pool():
     global _pool
@@ -27,7 +28,7 @@ def get_pool():
             _pool = pooling.MySQLConnectionPool(
                 pool_name="wave_pool",
                 pool_size=10,
-                pool_reset_session=True,
+                pool_reset_session=False,
                 **db_args
             )
         except Exception as e:
@@ -38,10 +39,13 @@ def get_pool():
 def get_connection():
     pool = get_pool()
     conn = pool.get_connection()
-    # Disable ONLY_FULL_GROUP_BY for TiDB compatibility
-    cursor = conn.cursor()
-    cursor.execute("SET sql_mode = ''")
-    cursor.close()
+    # Disable ONLY_FULL_GROUP_BY once per physical connection for TiDB compatibility
+    conn_id = getattr(conn, 'connection_id', None) or id(conn)
+    if conn_id not in _initialized_conn_ids:
+        cursor = conn.cursor()
+        cursor.execute("SET sql_mode = ''")
+        cursor.close()
+        _initialized_conn_ids.add(conn_id)
     return conn
 
 def fetch_one(query, params=None):

@@ -596,42 +596,67 @@ def update_song(song_id):
 def get_recommendations(user_id):
     """
     Personalized recommendations based on listening history and preferences.
+    Cached per user (15 min fresh, stale-while-revalidate after).
     
     Pipeline (in priority order):
     1. Hybrid Recommendation Engine (content + collaborative + session)
     2. JioSaavn API fallback for cold-start / sparse DB
     """
-    # 1. Try the new hybrid recommendation engine
-    try:
-        from engine.ranker import get_home_recommendations
-        engine_recs = get_home_recommendations(user_id, count=15)
-        
-        if engine_recs and len(engine_recs) >= 3:
-            # Enrich with artist junction data
-            from routes.songs import enrich_song_metadata
-            return jsonify({
-                "success": True,
-                "songs": enrich_song_metadata(engine_recs),
-                "label": "Recommended for You",
-                "source": "hybrid_engine"
-            }), 200
-    except Exception as e:
-        print(f"[RecEngine] Hybrid engine error in /recommendations: {e}")
+    import time as _time
+    import threading as _threading
+    from engine import cache as rec_cache
 
-    # 2. Fallback: delegate to the recommend blueprint's JioSaavn fallback
-    try:
-        from routes.recommend import _jiosaavn_fallback_home
-        return _jiosaavn_fallback_home(user_id, 15)
-    except Exception as e:
-        print(f"[RecEngine] JioSaavn fallback error: {e}")
+    cache_key = f"home_recs_v1_{user_id}"
+    cached = rec_cache.get(cache_key)
 
-    # 3. Last resort: return empty
-    return jsonify({
-        'success': True,
-        'songs': [],
-        'label': 'Recommended for You',
-        'source': 'empty'
-    }), 200
+    def _build_recs_payload():
+        # 1. Try the new hybrid recommendation engine
+        try:
+            from engine.ranker import get_home_recommendations
+            engine_recs = get_home_recommendations(user_id, count=15)
+            
+            if engine_recs and len(engine_recs) >= 3:
+                return {
+                    "success": True,
+                    "songs": enrich_song_metadata(engine_recs),
+                    "label": "Recommended for You",
+                    "source": "hybrid_engine"
+                }
+        except Exception as e:
+            print(f"[RecEngine] Hybrid engine error in /recommendations: {e}")
+
+        # 2. Fallback: delegate to the recommend blueprint's JioSaavn fallback
+        try:
+            from routes.recommend import _jiosaavn_fallback_home_data
+            return _jiosaavn_fallback_home_data(user_id, 15)
+        except Exception as e:
+            print(f"[RecEngine] JioSaavn fallback error: {e}")
+
+        # 3. Last resort: return empty
+        return {
+            'success': True,
+            'songs': [],
+            'label': 'Recommended for You',
+            'source': 'empty'
+        }
+
+    if cached and isinstance(cached, dict) and 'data' in cached:
+        age = _time.time() - cached.get('timestamp', 0)
+        if age >= 900: # 15 min fresh, SWR up to 2 hours
+            def _bg_refresh():
+                try:
+                    fresh = _build_recs_payload()
+                    if fresh.get('songs'):
+                        rec_cache.set(cache_key, {'data': fresh, 'timestamp': _time.time()}, ttl_seconds=7200)
+                except Exception as e:
+                    print(f"[RecEngine] SWR refresh error: {e}")
+            _threading.Thread(target=_bg_refresh, daemon=True).start()
+        return jsonify(cached['data']), 200
+
+    payload = _build_recs_payload()
+    if payload.get('songs'):
+        rec_cache.set(cache_key, {'data': payload, 'timestamp': _time.time()}, ttl_seconds=7200)
+    return jsonify(payload), 200
 
 # ==========================================
 #              LYRICS INTEGRATION
