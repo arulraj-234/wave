@@ -2,6 +2,12 @@ import { useQueryClient } from '@tanstack/react-query';
 import { useEffect, useState } from 'react';
 import { Link, useNavigate } from 'react-router-dom';
 import { apiRequest, setAuthSession } from '../../shared/api';
+import {
+  consumeGoogleOAuthState,
+  getGoogleRedirectUri,
+  isDirectGoogleConfigured,
+  startDirectGoogleOAuth,
+} from '../../shared/googleAuth';
 import { isOAuthConfigured, signInWithOAuth, supabase } from '../../shared/supabase';
 import type { User } from '../../shared/types';
 
@@ -23,6 +29,10 @@ function OAuthButtons({ onError }: { onError: (msg: string) => void }) {
     setBusy(true);
     onError('');
     try {
+      if (isDirectGoogleConfigured) {
+        startDirectGoogleOAuth();
+        return;
+      }
       await signInWithOAuth('google');
     } catch (err) {
       onError(err instanceof Error ? err.message : 'Google sign-in failed');
@@ -30,7 +40,7 @@ function OAuthButtons({ onError }: { onError: (msg: string) => void }) {
     }
   };
 
-  if (!isOAuthConfigured) return null;
+  if (!isDirectGoogleConfigured && !isOAuthConfigured) return null;
 
   return (
     <div className="space-y-3">
@@ -59,6 +69,33 @@ export function AuthCallbackPage() {
   useEffect(() => {
     let active = true;
     const finish = async () => {
+      const search = new URLSearchParams(window.location.search);
+      const oauthErr = search.get('error');
+      if (oauthErr) {
+        if (active) setError(`Google sign-in cancelled (${oauthErr}).`);
+        return;
+      }
+
+      const code = search.get('code');
+      const returnedState = search.get('state');
+      if (code) {
+        if (!consumeGoogleOAuthState(returnedState)) {
+          if (active) setError('Invalid OAuth state. Please try signing in again.');
+          return;
+        }
+        try {
+          const res = await apiRequest<{ token: string; user: User }>('/v2/auth/oauth/google', {
+            method: 'POST',
+            body: JSON.stringify({ code, redirect_uri: getGoogleRedirectUri() }),
+          });
+          setAuthSession(res.token, res.user);
+          navigate(res.user.onboarding_completed ? '/' : '/onboarding', { replace: true });
+        } catch (err) {
+          if (active) setError(err instanceof Error ? err.message : 'Failed to finish Google sign-in');
+        }
+        return;
+      }
+
       if (!supabase) {
         if (active) setError('OAuth is not configured.');
         return;

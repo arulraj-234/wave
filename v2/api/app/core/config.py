@@ -13,6 +13,8 @@ class Settings(BaseSettings):
     allowed_origins: str = "http://localhost:5173,https://wavemusic-six.vercel.app"
     supabase_url: str = ""
     supabase_publishable_key: str = ""
+    google_client_id: str = ""
+    google_client_secret: str = ""
     enable_sync_module: bool = False
 
     @property
