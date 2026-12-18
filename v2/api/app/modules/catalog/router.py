@@ -28,7 +28,7 @@ async def _load_user_tastes(user_id: str | None) -> tuple[list[str], list[str], 
     return genres, artists, quality
 
 
-async def _load_wave_originals(limit: int = 12) -> list[Track]:
+async def _load_originals(limit: int = 12) -> list[Track]:
     pool = get_pool()
     if not pool:
         return []
@@ -94,7 +94,7 @@ async def get_home(current_user: dict | None = Depends(get_optional_user)):
                 asyncio.create_task(_refresh_home_cache(uid, cache_key))
             return feed
 
-    # 3. Cold build (parallel httpx + Wave Originals)
+    # 3. Cold build (parallel httpx + Kepo Originals)
     return await _refresh_home_cache(uid, cache_key)
 
 
@@ -102,9 +102,9 @@ async def _refresh_home_cache(uid: str | None, cache_key: str) -> HomeFeed:
     genres, artists, quality = await _load_user_tastes(uid)
     feed, originals = await asyncio.gather(
         saavn_client.build_home_feed(genres, artists, quality),
-        _load_wave_originals(12),
+        _load_originals(12),
     )
-    feed.wave_originals = originals
+    feed.originals = originals
     catalog_cache.set(cache_key, feed, ttl_seconds=1800, stale_seconds=7200)
 
     pool = get_pool()

@@ -37,7 +37,7 @@ export function PlayerProvider({ children }: { children: React.ReactNode }) {
   const [currentTime, setCurrentTime] = useState(0);
   const [duration, setDuration] = useState(0);
   const [volume, setVolumeState] = useState(() => {
-    const saved = localStorage.getItem('wave_v2_volume');
+    const saved = localStorage.getItem('kepo_volume');
     return saved ? Math.min(1, Math.max(0, Number(saved))) : 0.8;
   });
   const [likedIds, setLikedIds] = useState<Set<string>>(new Set());
@@ -188,7 +188,7 @@ export function PlayerProvider({ children }: { children: React.ReactNode }) {
   const setVolume = useCallback((v: number) => {
     const clamped = Math.min(1, Math.max(0, v));
     setVolumeState(clamped);
-    localStorage.setItem('wave_v2_volume', String(clamped));
+    localStorage.setItem('kepo_volume', String(clamped));
     if (audioRef.current) audioRef.current.volume = clamped;
   }, []);
 

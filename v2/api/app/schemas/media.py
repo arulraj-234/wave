@@ -89,4 +89,4 @@ class HomeFeed(BaseModel):
     trending_tracks: list[Track] = Field(default_factory=list)
     new_releases: list[AlbumSummary] = Field(default_factory=list)
     mixes: list[HomeMix] = Field(default_factory=list)
-    wave_originals: list[Track] = Field(default_factory=list)
+    originals: list[Track] = Field(default_factory=list)

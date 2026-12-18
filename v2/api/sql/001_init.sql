@@ -1,4 +1,4 @@
--- Wave v2 — Clean Supabase PostgreSQL Schema
+-- Kepo — Clean Supabase PostgreSQL Schema
 -- Designed for FastAPI + asyncpg with Supabase Postgres best practices:
 --   - UUID PKs via gen_random_uuid() (pgcrypto built-in on PG17)
 --   - TIMESTAMPTZ everywhere
@@ -127,7 +127,7 @@ CREATE TABLE IF NOT EXISTS public.skips (
 
 CREATE INDEX IF NOT EXISTS idx_skips_user_recent ON public.skips(user_id, skipped_at DESC);
 
--- ── Wave Originals (Local Artist Uploads) ─────────────────────────────────────
+-- ── Kepo Originals (Local Artist Uploads) ─────────────────────────────────────
 CREATE TABLE IF NOT EXISTS public.originals_tracks (
     id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
     artist_user_id UUID NOT NULL REFERENCES public.users(id) ON DELETE CASCADE,
@@ -171,7 +171,7 @@ ALTER TABLE public.skips ENABLE ROW LEVEL SECURITY;
 ALTER TABLE public.originals_tracks ENABLE ROW LEVEL SECURITY;
 ALTER TABLE public.catalog_cache ENABLE ROW LEVEL SECURITY;
 
--- Public read access for published Wave Originals (safe for client queries if ever used)
+-- Public read access for published Kepo Originals (safe for client queries if ever used)
 CREATE POLICY "originals_public_read"
     ON public.originals_tracks
     FOR SELECT

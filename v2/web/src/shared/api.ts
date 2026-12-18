@@ -2,20 +2,20 @@ const API_BASE = (import.meta.env.VITE_API_URL || 'http://localhost:8000').repla
 
 export function getToken(): string | null {
   try {
-    return localStorage.getItem('wave_v2_token');
+    return localStorage.getItem('kepo_token');
   } catch {
     return null;
   }
 }
 
 export function setAuthSession(token: string, user: unknown): void {
-  localStorage.setItem('wave_v2_token', token);
-  localStorage.setItem('wave_v2_user', JSON.stringify(user));
+  localStorage.setItem('kepo_token', token);
+  localStorage.setItem('kepo_user', JSON.stringify(user));
 }
 
 export function clearAuthSession(): void {
-  localStorage.removeItem('wave_v2_token');
-  localStorage.removeItem('wave_v2_user');
+  localStorage.removeItem('kepo_token');
+  localStorage.removeItem('kepo_user');
 }
 
 export class ApiError extends Error {

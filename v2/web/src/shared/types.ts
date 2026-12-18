@@ -85,7 +85,7 @@ export interface HomeFeed {
   trending_tracks: Track[];
   new_releases: AlbumSummary[];
   mixes: HomeMix[];
-  wave_originals: Track[];
+  originals: Track[];
 }
 
 export interface User {

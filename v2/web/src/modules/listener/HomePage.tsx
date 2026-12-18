@@ -150,18 +150,18 @@ export function HomePage() {
         </section>
       ))}
 
-      {/* Wave Originals — local artist uploads shown only when non-empty */}
-      {Boolean(data?.wave_originals.length) && (
+      {/* Kepo Originals — local artist uploads shown only when non-empty */}
+      {Boolean(data?.originals.length) && (
         <section className="space-y-3">
           <h2 className="text-lg font-bold tracking-tight">Kepo Originals</h2>
           <div className="flex gap-3 overflow-x-auto no-scrollbar pb-1">
-            {data!.wave_originals.map((track) => (
+            {data!.originals.map((track) => (
               <MediaCard
                 key={track.id}
                 title={track.title}
                 subtitle={track.artist_name}
                 image={track.cover_url}
-                onClick={() => playTrack(track, data!.wave_originals)}
+                onClick={() => playTrack(track, data!.originals)}
               />
             ))}
           </div>
