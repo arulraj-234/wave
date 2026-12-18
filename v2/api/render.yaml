@@ -1,0 +1,28 @@
+services:
+  - type: web
+    name: kepo-api
+    runtime: python
+    rootDir: v2/api
+    plan: free
+    buildCommand: pip install -r requirements.txt
+    startCommand: uvicorn app.main:app --host 0.0.0.0 --port $PORT --workers 1
+    healthCheckPath: /health
+    envVars:
+      - key: ENVIRONMENT
+        value: production
+      - key: ENABLE_SYNC_MODULE
+        value: "false"
+      - key: SAAVN_API_URL
+        value: https://wave-music-api.onrender.com/api
+      - key: SUPABASE_URL
+        value: https://zdemdvlajakupsrbeige.supabase.co
+      - key: SUPABASE_PUBLISHABLE_KEY
+        value: sb_publishable_KBp8Pj4K9jbzhJ4eLD2_Qw_zIxufpUw
+      - key: JWT_EXPIRE_DAYS
+        value: "30"
+      - key: ALLOWED_ORIGINS
+        value: http://localhost:5173,https://wavemusic-six.vercel.app
+      - key: DATABASE_URL
+        sync: false
+      - key: JWT_SECRET
+        generateValue: true
