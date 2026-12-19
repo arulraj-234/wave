@@ -26,15 +26,16 @@ export function BottomPlayer() {
 
   if (!currentTrack) return null;
   const isLiked = likedIds.has(`${currentTrack.source}:${currentTrack.id}`);
+  const progressPct = duration > 0 ? Math.min(100, (currentTime / duration) * 100) : 0;
 
   return (
     <>
       {isQueueOpen && (
-        <aside className="fixed bottom-20 right-0 md:right-4 z-50 w-full md:w-80 max-h-[60vh] flex flex-col rounded-t-2xl md:rounded-2xl bg-brand-surface/98 backdrop-blur-xl border border-white/[0.1] shadow-2xl overflow-hidden">
+        <aside className="fixed bottom-36 md:bottom-22 left-2 right-2 md:left-auto md:right-4 z-50 md:w-80 max-h-[55vh] flex flex-col rounded-2xl bg-brand-surface/98 backdrop-blur-xl border border-white/[0.1] shadow-2xl overflow-hidden">
           <div className="flex items-center justify-between px-4 py-3 border-b border-white/[0.06]">
             <div>
               <h3 className="text-sm font-bold text-white">Up Next</h3>
-              <p className="text-[11px] text-brand-muted">{queue.length} tracks in queue</p>
+              <p className="text-[11px] text-brand-muted font-mono">{queue.length} tracks</p>
             </div>
             <button
               type="button"
@@ -56,8 +57,9 @@ export function BottomPlayer() {
                   <div
                     key={`${t.source}:${t.id}:${idx}`}
                     onClick={() => playFromQueue(idx)}
+                    style={active ? { backgroundColor: 'rgba(var(--kepo-accent), 0.10)' } : undefined}
                     className={`group flex items-center gap-2.5 px-2.5 py-2 rounded-xl cursor-pointer transition-colors ${
-                      active ? 'bg-white/[0.1]' : 'hover:bg-white/[0.05]'
+                      active ? '' : 'hover:bg-white/[0.05]'
                     }`}
                   >
                     <img
@@ -68,7 +70,10 @@ export function BottomPlayer() {
                       className="w-9 h-9 rounded-lg object-cover bg-white/[0.05] shrink-0"
                     />
                     <div className="min-w-0 flex-1">
-                      <p className={`text-xs font-semibold truncate ${active ? 'text-white' : 'text-brand-primary'}`}>
+                      <p
+                        className="text-xs font-semibold truncate"
+                        style={active ? { color: 'rgb(var(--kepo-accent))' } : undefined}
+                      >
                         {t.title}
                       </p>
                       <p className="text-[11px] text-brand-muted truncate">{t.artist_name}</p>
@@ -94,45 +99,62 @@ export function BottomPlayer() {
         </aside>
       )}
 
-      <footer className="fixed bottom-0 inset-x-0 z-40 h-20 bg-brand-dark/95 backdrop-blur-xl border-t border-white/[0.08] px-4 md:px-6 flex items-center justify-between gap-4">
-        <div className="flex items-center gap-3 min-w-0 w-1/3">
+      <footer
+        style={{
+          borderColor: 'rgba(var(--kepo-accent), 0.22)',
+          boxShadow: '0 10px 35px -10px rgba(var(--kepo-accent), 0.18)',
+        }}
+        className="fixed bottom-[4.25rem] left-2 right-2 md:bottom-0 md:left-0 md:right-0 z-40 h-16 md:h-20 rounded-2xl md:rounded-none bg-brand-surface/95 md:bg-brand-dark/95 backdrop-blur-xl border md:border-0 md:border-t px-3 md:px-6 flex items-center justify-between gap-3 md:gap-4 overflow-hidden transition-[border-color,box-shadow] duration-500"
+      >
+        {/* Mobile bottom hairline progress indicator */}
+        <div className="md:hidden absolute bottom-0 inset-x-0 h-[2px] bg-white/[0.08]">
+          <div
+            className="h-full transition-[width] duration-200"
+            style={{ width: `${progressPct}%`, backgroundColor: 'rgb(var(--kepo-accent))' }}
+          />
+        </div>
+
+        <div className="flex items-center gap-3 min-w-0 flex-1 md:flex-none md:w-1/3">
           <img
             src={currentTrack.cover_url}
             alt={currentTrack.title}
-            className="w-12 h-12 rounded-lg object-cover bg-white/[0.06] shrink-0"
+            className="w-10 h-10 md:w-12 md:h-12 rounded-lg object-cover bg-white/[0.06] shrink-0"
           />
           <div className="min-w-0">
-            <p className="text-sm font-semibold truncate text-white">{currentTrack.title}</p>
-            <p className="text-xs text-brand-muted truncate">{currentTrack.artist_name}</p>
+            <p className="text-xs md:text-sm font-semibold truncate text-white">{currentTrack.title}</p>
+            <p className="text-[11px] md:text-xs text-brand-muted truncate">{currentTrack.artist_name}</p>
           </div>
           <button
             type="button"
             onClick={() => toggleLike(currentTrack)}
-            className={`hidden sm:flex p-1.5 rounded-full ${isLiked ? 'text-white' : 'text-brand-muted hover:text-white'}`}
+            className={`hidden sm:flex p-1.5 rounded-full transition-colors ${
+              isLiked ? 'text-accent-like' : 'text-brand-muted hover:text-white'
+            }`}
             aria-label={isLiked ? 'Unlike' : 'Like'}
           >
             <Heart className={`w-4 h-4 ${isLiked ? 'fill-current' : ''}`} />
           </button>
         </div>
 
-        <div className="flex flex-col items-center gap-1.5 flex-1 max-w-md">
-          <div className="flex items-center gap-4">
-            <button type="button" onClick={playPrev} className="text-brand-muted hover:text-white transition-colors" aria-label="Previous">
+        <div className="flex flex-col items-center gap-1.5 md:flex-1 md:max-w-md shrink-0">
+          <div className="flex items-center gap-2.5 md:gap-4">
+            <button type="button" onClick={playPrev} className="hidden sm:inline-flex text-brand-muted hover:text-white transition-colors" aria-label="Previous">
               <SkipBack className="w-5 h-5" />
             </button>
             <button
               type="button"
               onClick={togglePlay}
-              className="w-9 h-9 rounded-full bg-white text-black flex items-center justify-center hover:scale-105 transition-transform"
+              style={{ backgroundColor: 'rgb(var(--kepo-accent))' }}
+              className="w-9 h-9 rounded-full text-black flex items-center justify-center hover:scale-105 transition-all"
               aria-label={isPlaying ? 'Pause' : 'Play'}
             >
               {isPlaying ? <Pause className="w-4 h-4 fill-current" /> : <Play className="w-4 h-4 fill-current ml-0.5" />}
             </button>
-            <button type="button" onClick={playNext} className="text-brand-muted hover:text-white transition-colors" aria-label="Next">
-              <SkipForward className="w-5 h-5" />
+            <button type="button" onClick={playNext} className="text-brand-muted hover:text-white transition-colors p-1" aria-label="Next">
+              <SkipForward className="w-4 h-4 md:w-5 md:h-5" />
             </button>
           </div>
-          <div className="w-full hidden sm:flex items-center gap-2 text-[11px] text-brand-muted font-mono tabular-nums">
+          <div className="w-full hidden md:flex items-center gap-2 text-[11px] text-brand-muted font-mono tabular-nums">
             <span>{formatDuration(currentTime)}</span>
             <input
               type="range"
@@ -141,18 +163,20 @@ export function BottomPlayer() {
               step={0.5}
               value={Math.min(currentTime, duration || 1)}
               onChange={(e) => seek(Number(e.target.value))}
-              className="flex-1 accent-white h-1 cursor-pointer"
+              style={{ accentColor: 'rgb(var(--kepo-accent))' }}
+              className="flex-1 h-1 cursor-pointer"
             />
             <span>{formatDuration(duration)}</span>
           </div>
         </div>
 
-        <div className="flex items-center justify-end gap-2 w-auto md:w-1/3">
+        <div className="flex items-center justify-end gap-1 md:gap-2 w-auto md:w-1/3">
           <button
             type="button"
             onClick={toggleQueue}
+            style={isQueueOpen ? { color: 'rgb(var(--kepo-accent))' } : undefined}
             className={`p-2 rounded-full transition-colors ${
-              isQueueOpen ? 'bg-white/[0.12] text-white' : 'text-brand-muted hover:text-white'
+              isQueueOpen ? 'bg-white/[0.1]' : 'text-brand-muted hover:text-white'
             }`}
             aria-label="Toggle queue"
           >
@@ -167,7 +191,8 @@ export function BottomPlayer() {
               step={0.02}
               value={volume}
               onChange={(e) => setVolume(Number(e.target.value))}
-              className="w-24 accent-white h-1 cursor-pointer"
+              style={{ accentColor: 'rgb(var(--kepo-accent))' }}
+              className="w-24 h-1 cursor-pointer"
             />
           </div>
         </div>

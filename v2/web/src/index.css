@@ -6,6 +6,10 @@
   --color-brand-primary: #eaeaea;
   --color-brand-muted: #8a8a93;
   --color-brand-accent: #ffffff;
+  --color-accent-like: #fb7185;
+  --color-accent-mint: #b8e986;
+  --color-accent-amber: #fbbf24;
+  --color-accent-cyan: #7dd3fc;
   --font-sans: "Space Grotesk", system-ui, -apple-system, sans-serif;
   --font-mono: "Space Mono", ui-monospace, SFMono-Regular, monospace;
 }
@@ -13,6 +17,8 @@
 @layer base {
   :root {
     color-scheme: dark;
+    /* Dynamic cover-art RGB triplet (defaults to muted sage-mint) */
+    --kepo-accent: 184, 233, 134;
   }
 
   body {
@@ -22,9 +28,18 @@
 
 .ambient-bg {
   background:
-    radial-gradient(circle at 18% 15%, rgba(255, 255, 255, 0.08), transparent 42%),
-    radial-gradient(circle at 82% 85%, rgba(192, 192, 192, 0.06), transparent 45%),
+    radial-gradient(circle at 18% 15%, rgba(var(--kepo-accent), 0.09), transparent 44%),
+    radial-gradient(circle at 82% 85%, rgba(192, 192, 192, 0.05), transparent 45%),
     #0a0a0a;
+}
+
+.kepo-top-wash {
+  background: radial-gradient(
+    ellipse 70% 240px at 30% -40px,
+    rgba(var(--kepo-accent), 0.11),
+    transparent 70%
+  );
+  transition: background 600ms ease;
 }
 
 .no-scrollbar::-webkit-scrollbar {
@@ -33,4 +48,14 @@
 .no-scrollbar {
   -ms-overflow-style: none;
   scrollbar-width: none;
+}
+
+@keyframes eq-bounce {
+  0%, 100% { transform: scaleY(0.3); }
+  50% { transform: scaleY(1); }
+}
+
+.eq-bar {
+  transform-origin: bottom;
+  animation: eq-bounce 0.85s ease-in-out infinite;
 }

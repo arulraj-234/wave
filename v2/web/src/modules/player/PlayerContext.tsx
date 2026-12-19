@@ -1,5 +1,6 @@
 import React, { createContext, useCallback, useContext, useEffect, useRef, useState } from 'react';
 import { apiRequest, getToken } from '../../shared/api';
+import { extractCoverAccent } from '../../shared/color';
 import type { Track } from '../../shared/types';
 
 interface PlayerContextValue {
@@ -68,6 +69,20 @@ export function PlayerProvider({ children }: { children: React.ReactNode }) {
       audio.removeEventListener('pause', onPause);
     };
   }, []);
+
+  // Update subtle --kepo-accent CSS variable from active track cover art
+  useEffect(() => {
+    if (!currentTrack) return;
+    let cancelled = false;
+    extractCoverAccent(currentTrack.cover_url, `${currentTrack.id}:${currentTrack.title}`).then((rgb) => {
+      if (!cancelled) {
+        document.documentElement.style.setProperty('--kepo-accent', rgb);
+      }
+    });
+    return () => {
+      cancelled = true;
+    };
+  }, [currentTrack]);
 
   // Load liked IDs when logged in
   useEffect(() => {

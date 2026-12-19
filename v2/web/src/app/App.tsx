@@ -19,6 +19,11 @@ function ShellLayout({ children }: { children: React.ReactNode }) {
       isActive ? 'bg-white/[0.1] text-white' : 'text-brand-muted hover:text-white hover:bg-white/[0.04]'
     }`;
 
+  const mobileNavClass = ({ isActive }: { isActive: boolean }) =>
+    `flex flex-col items-center justify-center gap-1 py-1.5 px-4 text-[11px] font-semibold transition-colors ${
+      isActive ? 'text-white' : 'text-brand-muted'
+    }`;
+
   const handleLogout = () => {
     clearAuthSession();
     qc.clear();
@@ -27,6 +32,7 @@ function ShellLayout({ children }: { children: React.ReactNode }) {
 
   return (
     <div className="min-h-screen flex bg-brand-dark text-brand-primary">
+      {/* Desktop Sidebar */}
       <aside className="hidden md:flex w-56 shrink-0 flex-col gap-2 p-4 border-r border-white/[0.06] sticky top-0 h-screen">
         <NavLink to="/" end className="px-3 py-1 mb-1 inline-flex items-center">
           <img src="/kepo-logo-light.png" alt="Kepo" className="h-9 w-auto object-contain select-none" />
@@ -55,27 +61,58 @@ function ShellLayout({ children }: { children: React.ReactNode }) {
         )}
       </aside>
 
-      <main className="flex-1 min-w-0 px-4 md:px-8 pt-6">
+      {/* Main Content with subtle cover-art top wash */}
+      <main className="flex-1 min-w-0 kepo-top-wash px-4 md:px-8 pt-5 md:pt-6 pb-36 md:pb-24">
         <div className="md:hidden flex items-center justify-between mb-5">
           <NavLink to="/" end className="inline-flex items-center">
             <img src="/kepo-logo-light.png" alt="Kepo" className="h-8 w-auto object-contain select-none" />
           </NavLink>
-          <div className="flex items-center gap-3 text-xs font-semibold">
-            <NavLink to="/" end className={({ isActive }) => (isActive ? 'text-white' : 'text-brand-muted')}>
-              Discover
+          {loggedIn ? (
+            <button
+              type="button"
+              onClick={handleLogout}
+              className="text-xs font-semibold text-brand-muted hover:text-white"
+            >
+              Sign Out
+            </button>
+          ) : (
+            <NavLink to="/login" className="text-xs font-semibold px-3 py-1.5 rounded-full bg-white/[0.08] text-white">
+              Sign In
             </NavLink>
-            <NavLink to="/search" className={({ isActive }) => (isActive ? 'text-white' : 'text-brand-muted')}>
-              Search
-            </NavLink>
-            <NavLink to="/library" className={({ isActive }) => (isActive ? 'text-white' : 'text-brand-muted')}>
-              Library
-            </NavLink>
-          </div>
+          )}
         </div>
         {children}
       </main>
 
       <BottomPlayer />
+
+      {/* Mobile Bottom Nav */}
+      <nav className="md:hidden fixed bottom-0 inset-x-0 z-30 h-16 bg-brand-dark/95 backdrop-blur-xl border-t border-white/[0.08] flex items-center justify-around px-2">
+        <NavLink to="/" end className={mobileNavClass}>
+          {({ isActive }) => (
+            <>
+              <Home className="w-5 h-5" style={isActive ? { color: 'rgb(var(--kepo-accent))' } : undefined} />
+              <span>Discover</span>
+            </>
+          )}
+        </NavLink>
+        <NavLink to="/search" className={mobileNavClass}>
+          {({ isActive }) => (
+            <>
+              <Search className="w-5 h-5" style={isActive ? { color: 'rgb(var(--kepo-accent))' } : undefined} />
+              <span>Search</span>
+            </>
+          )}
+        </NavLink>
+        <NavLink to="/library" className={mobileNavClass}>
+          {({ isActive }) => (
+            <>
+              <Library className="w-5 h-5" style={isActive ? { color: 'rgb(var(--kepo-accent))' } : undefined} />
+              <span>Library</span>
+            </>
+          )}
+        </NavLink>
+      </nav>
     </div>
   );
 }
