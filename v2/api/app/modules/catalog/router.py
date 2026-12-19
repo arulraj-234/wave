@@ -5,7 +5,7 @@ from app.core.cache import catalog_cache
 from app.core.db import get_pool
 from app.core.security import get_optional_user
 from app.schemas.media import AlbumDetail, ArtistDetail, HomeFeed, PlaylistDetail, Track
-from app.services.jiosaavn import saavn_client
+from app.services.jiosaavn import _score_named_item, _score_track, saavn_client
 
 router = APIRouter(prefix="/catalog", tags=["catalog"])
 
@@ -142,12 +142,32 @@ async def search(
         return {"playlists": await saavn_client.search_playlists(q, limit)}
 
     tracks, artists, albums, playlists = await asyncio.gather(
-        saavn_client.search_tracks(q, min(limit, 15)),
+        saavn_client.search_tracks(q, min(limit, 20)),
         saavn_client.search_artists(q, 8),
         saavn_client.search_albums(q, 8),
         saavn_client.search_playlists(q, 8),
     )
+
+    # Pick the best Spotify-style "Top Result" across artists, tracks, and albums
+    top_result = None
+    best_score = -1.0
+    if artists:
+        a_score = _score_named_item(artists[0].name, q, 20.0 if artists[0].is_verified else 5.0)
+        if a_score > best_score:
+            best_score = a_score
+            top_result = {"kind": "artist", "item": artists[0]}
+    if tracks:
+        t_score = _score_track(tracks[0], q)
+        if t_score > best_score:
+            best_score = t_score
+            top_result = {"kind": "track", "item": tracks[0]}
+    if albums:
+        al_score = _score_named_item(albums[0].title, q)
+        if al_score > best_score:
+            top_result = {"kind": "album", "item": albums[0]}
+
     return {
+        "top_result": top_result,
         "tracks": tracks,
         "artists": artists,
         "albums": albums,

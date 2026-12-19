@@ -100,9 +100,15 @@ export interface User {
   onboarding_completed: boolean;
 }
 
+export type TopResult =
+  | { kind: 'artist'; item: ArtistSummary }
+  | { kind: 'track'; item: Track }
+  | { kind: 'album'; item: AlbumSummary };
+
 export interface SearchResults {
-  tracks: Track[];
-  artists: ArtistSummary[];
-  albums: AlbumSummary[];
-  playlists: PlaylistSummary[];
+  top_result?: TopResult | null;
+  tracks?: Track[];
+  artists?: ArtistSummary[];
+  albums?: AlbumSummary[];
+  playlists?: PlaylistSummary[];
 }

@@ -1,6 +1,7 @@
 import asyncio
 import datetime
 import html
+import math
 import re
 from typing import Any
 import httpx
@@ -183,6 +184,58 @@ def normalize_playlist(raw: dict[str, Any]) -> PlaylistSummary:
     )
 
 
+NOISE_TERMS = ("8d audio", "slowed", "reverb", "karaoke", "ringtone", "sped up", "instrumental", "mashup")
+
+
+def _clean_text(s: str) -> str:
+    return re.sub(r"[^a-z0-9\s]", " ", s.lower()).strip()
+
+
+def _score_track(track: Track, query: str) -> float:
+    q = _clean_text(query)
+    title = _clean_text(track.title)
+    artist = _clean_text(track.artist_name)
+    score = 0.0
+
+    if title == q:
+        score += 120
+    elif title.startswith(q):
+        score += 65
+    elif q and q in title:
+        score += 35
+
+    if artist == q:
+        score += 70
+    elif q and q in artist:
+        score += 40
+
+    # Popularity boost (0..28)
+    if track.play_count > 0:
+        score += min(28.0, math.log10(track.play_count + 1) * 4.0)
+
+    # Demote noisy edits unless user explicitly searched for them
+    raw_lower = track.title.lower()
+    for term in NOISE_TERMS:
+        if term in raw_lower and term not in query.lower():
+            score -= 60.0
+            break
+
+    return score
+
+
+def _score_named_item(name: str, query: str, extra_bonus: float = 0.0) -> float:
+    q = _clean_text(query)
+    n = _clean_text(name)
+    score = extra_bonus
+    if n == q:
+        score += 120
+    elif n.startswith(q):
+        score += 65
+    elif q and q in n:
+        score += 30
+    return score
+
+
 def _dedup_tracks(tracks: list[Track]) -> list[Track]:
     seen: set[str] = set()
     out: list[Track] = []
@@ -238,32 +291,47 @@ class JioSaavnClient:
         return None
 
     async def search_tracks(self, query: str, limit: int = 20, quality: str = "high") -> list[Track]:
-        data = await self._get_json("/search/songs", {"query": query, "limit": limit}, ttl=900)
+        fetch_limit = min(40, max(limit * 2, 20))
+        data = await self._get_json("/search/songs", {"query": query, "limit": fetch_limit}, ttl=900)
         raw_list = (data or {}).get("data", {}).get("results", []) if data else []
         if not isinstance(raw_list, list):
             return []
-        return _dedup_tracks([normalize_track(r, quality) for r in raw_list if isinstance(r, dict)])
+        tracks = _dedup_tracks([normalize_track(r, quality) for r in raw_list if isinstance(r, dict)])
+        tracks.sort(key=lambda t: _score_track(t, query), reverse=True)
+        return tracks[:limit]
 
     async def search_artists(self, query: str, limit: int = 10) -> list[ArtistSummary]:
         data = await self._get_json("/search/artists", {"query": query, "limit": limit}, ttl=1800)
         raw_list = (data or {}).get("data", {}).get("results", []) if data else []
         if not isinstance(raw_list, list):
             return []
-        return [normalize_artist(r) for r in raw_list if isinstance(r, dict) and r.get("id")]
+        artists = [normalize_artist(r) for r in raw_list if isinstance(r, dict) and r.get("id")]
+        artists.sort(key=lambda a: _score_named_item(a.name, query, 15.0 if a.is_verified else 0.0), reverse=True)
+        return artists[:limit]
 
     async def search_albums(self, query: str, limit: int = 10) -> list[AlbumSummary]:
         data = await self._get_json("/search/albums", {"query": query, "limit": limit}, ttl=1800)
         raw_list = (data or {}).get("data", {}).get("results", []) if data else []
         if not isinstance(raw_list, list):
             return []
-        return [normalize_album(r) for r in raw_list if isinstance(r, dict) and r.get("id")]
+        albums = [normalize_album(r) for r in raw_list if isinstance(r, dict) and r.get("id")]
+        albums.sort(key=lambda al: _score_named_item(al.title, query), reverse=True)
+        return albums[:limit]
 
     async def search_playlists(self, query: str, limit: int = 10) -> list[PlaylistSummary]:
         data = await self._get_json("/search/playlists", {"query": query, "limit": limit}, ttl=1800)
         raw_list = (data or {}).get("data", {}).get("results", []) if data else []
         if not isinstance(raw_list, list):
             return []
-        return [normalize_playlist(r) for r in raw_list if isinstance(r, dict) and r.get("id")]
+        playlists = [
+            pl for pl in (normalize_playlist(r) for r in raw_list if isinstance(r, dict) and r.get("id"))
+            if pl.song_count > 0
+        ]
+        playlists.sort(
+            key=lambda pl: _score_named_item(pl.title, query, 10.0 if pl.song_count >= 5 else 0.0),
+            reverse=True,
+        )
+        return playlists[:limit]
 
     async def get_artist(self, artist_id: str, quality: str = "high") -> ArtistDetail | None:
         data = await self._get_json(
