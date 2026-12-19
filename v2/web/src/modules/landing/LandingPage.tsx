@@ -20,10 +20,19 @@ export function LandingPage() {
   const navigate = useNavigate();
   const [loginOpen, setLoginOpen] = useState(false);
   const [hoveredNav, setHoveredNav] = useState<string | null>(null);
+  const [recordAngle, setRecordAngle] = useState(0);
   const [loginId, setLoginId] = useState('');
   const [password, setPassword] = useState('');
   const [error, setError] = useState('');
   const [loading, setLoading] = useState(false);
+
+  // Real vinyl records spin clockwise (+deg). Every hover advances +30deg forward.
+  const handleNavEnter = (label: string) => {
+    if (hoveredNav !== label) {
+      setHoveredNav(label);
+      setRecordAngle((a) => a + 30);
+    }
+  };
 
   const handleGoogle = async () => {
     setError('');
@@ -57,16 +66,11 @@ export function LandingPage() {
   };
 
   const navItems = [
-    { label: 'DISCOVER', angle: 45, action: () => navigate('/discover') },
-    { label: 'SEARCH', angle: 135, action: () => navigate('/search') },
-    { label: 'SIGN IN', angle: 225, action: () => setLoginOpen(true) },
-    { label: 'REGISTER', angle: 315, action: () => navigate('/register') },
+    { label: 'DISCOVER', action: () => navigate('/discover') },
+    { label: 'SEARCH', action: () => navigate('/search') },
+    { label: 'SIGN IN', action: () => setLoginOpen(true) },
+    { label: 'REGISTER', action: () => navigate('/register') },
   ];
-
-  const recordAngle =
-    hoveredNav === 'TUNE IN'
-      ? 360
-      : navItems.find((item) => item.label === hoveredNav)?.angle ?? 0;
 
   return (
     <div className="min-h-screen bg-[#0a0a0c] text-[#f4f4f2] relative overflow-hidden flex flex-col justify-between select-none">
@@ -179,7 +183,7 @@ export function LandingPage() {
           </Link>
           <button
             type="button"
-            onMouseEnter={() => setHoveredNav('TUNE IN')}
+            onMouseEnter={() => handleNavEnter('TUNE IN')}
             onMouseLeave={() => setHoveredNav(null)}
             onClick={() => setLoginOpen(true)}
             className="px-3.5 py-1.5 border border-white/80 text-[11px] font-mono uppercase tracking-wider text-white hover:bg-[#d92027] hover:border-[#d92027] transition-colors cursor-pointer"
@@ -195,7 +199,7 @@ export function LandingPage() {
           <button
             key={item.label}
             type="button"
-            onMouseEnter={() => setHoveredNav(item.label)}
+            onMouseEnter={() => handleNavEnter(item.label)}
             onMouseLeave={() => setHoveredNav(null)}
             onClick={item.action}
             className="group py-2.5 font-mono text-xs sm:text-sm tracking-[0.2em] text-white/75 hover:text-[#ff3b3f] transition-colors cursor-pointer"
@@ -233,7 +237,7 @@ export function LandingPage() {
         {/* Minimal LED Hardware Widget -> opens Login */}
         <button
           type="button"
-          onMouseEnter={() => setHoveredNav('TUNE IN')}
+          onMouseEnter={() => handleNavEnter('TUNE IN')}
           onMouseLeave={() => setHoveredNav(null)}
           onClick={() => setLoginOpen(true)}
           className="shrink-0 w-28 sm:w-32 bg-[#141416] border border-white/20 p-2 hover:border-[#d92027] transition-colors cursor-pointer text-left"
