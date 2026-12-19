@@ -122,7 +122,7 @@ export function TrackRow({
             track.artists.slice(0, 2).map((a, i) => (
               <span key={`${a.id || a.name}-${i}`} className="truncate">
                 {i > 0 && ', '}
-                {a.id && a.source === 'jiosaavn' ? (
+                {a.id && (a.source === 'jiosaavn' || a.source === 'deezer') ? (
                   <Link
                     to={`/artist/${a.id}`}
                     onClick={(e) => e.stopPropagation()}

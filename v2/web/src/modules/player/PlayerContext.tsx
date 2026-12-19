@@ -160,20 +160,58 @@ export function PlayerProvider({ children }: { children: React.ReactNode }) {
     }).catch(() => {});
   }, []);
 
+  const resolvedUrlCache = useRef<Map<string, string>>(new Map());
+
+  const resolveAudioUrl = useCallback(async (track: Track): Promise<string> => {
+    if (track.audio_url) return track.audio_url;
+    const cached = resolvedUrlCache.current.get(track.id);
+    if (cached) return cached;
+    try {
+      const res = await apiRequest<{ audio_url: string }>('/v2/catalog/resolve', {
+        method: 'POST',
+        body: JSON.stringify({
+          id: track.id,
+          title: track.title,
+          artist_name: track.artist_name,
+          duration_sec: track.duration_sec || 0,
+        }),
+      });
+      if (res.audio_url) {
+        resolvedUrlCache.current.set(track.id, res.audio_url);
+        return res.audio_url;
+      }
+    } catch {
+      // unresolvable track
+    }
+    return '';
+  }, []);
+
   const startAudio = useCallback(
-    (track: Track) => {
-      if (!track.audio_url || !audioRef.current) return;
+    async (track: Track) => {
+      if (!audioRef.current) return;
       setCurrentTrack(track);
-      audioRef.current.src = track.audio_url;
+      const url = await resolveAudioUrl(track);
+      if (!url || !audioRef.current) {
+        setIsPlaying(false);
+        return;
+      }
+      audioRef.current.src = url;
       audioRef.current.play().catch(() => setIsPlaying(false));
-      recordStream(track);
+      recordStream({ ...track, audio_url: url });
     },
-    [recordStream],
+    [recordStream, resolveAudioUrl],
   );
+
+  // Background pre-resolve the next track in queue so transitions are 0ms
+  useEffect(() => {
+    const nextTrack = queue[queueIndex + 1];
+    if (nextTrack && !nextTrack.audio_url) {
+      void resolveAudioUrl(nextTrack);
+    }
+  }, [queue, queueIndex, resolveAudioUrl]);
 
   const playTrack = useCallback(
     (track: Track, list?: Track[]) => {
-      if (!track.audio_url) return;
       if (list && list.length > 0) {
         setQueue(list);
         const idx = list.findIndex((t) => t.id === track.id && t.source === track.source);
@@ -182,7 +220,7 @@ export function PlayerProvider({ children }: { children: React.ReactNode }) {
         setQueue([track]);
         setQueueIndex(0);
       }
-      startAudio(track);
+      void startAudio(track);
     },
     [startAudio],
   );

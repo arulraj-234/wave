@@ -1,7 +1,7 @@
 from typing import Literal
 from pydantic import BaseModel, Field
 
-SourceType = Literal["jiosaavn", "local"]
+SourceType = Literal["jiosaavn", "deezer", "local"]
 
 
 class ArtistRef(BaseModel):

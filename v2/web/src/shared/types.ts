@@ -1,4 +1,4 @@
-export type SourceType = 'jiosaavn' | 'local';
+export type SourceType = 'jiosaavn' | 'deezer' | 'local';
 
 export interface ArtistRef {
   id: string;

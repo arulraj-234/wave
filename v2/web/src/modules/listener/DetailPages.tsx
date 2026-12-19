@@ -28,7 +28,7 @@ export function ArtistDetailPage() {
   });
 
   const isFollowing = Boolean(
-    id && followingQuery.data?.artists.some((a) => a.id === id && a.source === 'jiosaavn'),
+    id && followingQuery.data?.artists.some((a) => a.id === id),
   );
 
   const followMutation = useMutation({
@@ -36,12 +36,12 @@ export function ArtistDetailPage() {
       apiRequest<{ following: boolean }>('/v2/library/following/toggle', {
         method: 'POST',
         body: JSON.stringify({
-          source: 'jiosaavn',
+          source: data!.source || 'jiosaavn',
           external_id: data!.id,
           snapshot: {
             name: data!.name,
             image: data!.image,
-            source: 'jiosaavn',
+            source: data!.source || 'jiosaavn',
           },
         }),
       }),

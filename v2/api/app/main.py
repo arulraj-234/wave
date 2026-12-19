@@ -8,6 +8,7 @@ from app.modules.auth.router import router as auth_router
 from app.modules.catalog.router import router as catalog_router
 from app.modules.library.router import router as library_router
 from app.modules.playback.router import router as playback_router
+from app.services.deezer import deezer_client
 from app.services.jiosaavn import saavn_client
 
 
@@ -15,7 +16,9 @@ from app.services.jiosaavn import saavn_client
 async def lifespan(_: FastAPI):
     await init_db_pool()
     await saavn_client.start()
+    await deezer_client.start()
     yield
+    await deezer_client.close()
     await saavn_client.close()
     await close_db_pool()
 

@@ -1,11 +1,14 @@
 import asyncio
 import json
+import re
 from fastapi import APIRouter, Depends, HTTPException, Query
+from pydantic import BaseModel
 from app.core.cache import catalog_cache
 from app.core.db import get_pool
 from app.core.security import get_optional_user
 from app.schemas.media import AlbumDetail, ArtistDetail, HomeFeed, PlaylistDetail, Track
-from app.services.jiosaavn import _score_named_item, _score_track, saavn_client
+from app.services.deezer import deezer_client, is_deezer_id
+from app.services.jiosaavn import _score_named_item, _score_track, infer_languages, saavn_client
 
 router = APIRouter(prefix="/catalog", tags=["catalog"])
 
@@ -140,10 +143,35 @@ async def get_home(
 
 async def _refresh_home_cache(uid: str | None, cache_key: str, mood: str | None = None) -> HomeFeed:
     genres, artists, languages, seed_tracks, quality = await _load_user_tastes(uid)
-    feed, originals = await asyncio.gather(
-        saavn_client.build_home_feed(genres, artists, languages, seed_tracks, quality, mood=mood),
-        _load_originals(12),
-    )
+    effective_langs = infer_languages(languages, genres, artists)
+    use_deezer_global = not mood and (not effective_langs or effective_langs[0] == "english")
+
+    if use_deezer_global:
+        feed, originals, dz_chart = await asyncio.gather(
+            saavn_client.build_home_feed(genres, artists, languages, seed_tracks, quality, mood=mood),
+            _load_originals(12),
+            deezer_client.get_global_chart(),
+        )
+        # Blend clean global Deezer charts when user is English/global
+        if dz_chart.get("artists"):
+            seen_a = {a.name.lower() for a in feed.featured_artists}
+            merged_a = list(feed.featured_artists)
+            for a in dz_chart["artists"]:
+                if a.name.lower() not in seen_a:
+                    seen_a.add(a.name.lower())
+                    merged_a.append(a)
+            feed.featured_artists = merged_a[:12]
+        if dz_chart.get("albums"):
+            feed.new_releases = dz_chart["albums"][:10]
+        if dz_chart.get("playlists") and not genres:
+            feed.featured_playlists = dz_chart["playlists"][:12]
+        if dz_chart.get("tracks") and not genres:
+            feed.trending_tracks = dz_chart["tracks"][:20]
+    else:
+        feed, originals = await asyncio.gather(
+            saavn_client.build_home_feed(genres, artists, languages, seed_tracks, quality, mood=mood),
+            _load_originals(12),
+        )
     feed.originals = originals
     catalog_cache.set(cache_key, feed, ttl_seconds=1800, stale_seconds=7200)
 
@@ -181,20 +209,44 @@ async def search(
         preferred_langs = infer_languages(languages, genres, artists)
 
     if type == "tracks":
-        return {"tracks": await saavn_client.search_tracks(q, limit, preferred_langs=preferred_langs)}
+        js_tracks, dz_tracks = await asyncio.gather(
+            saavn_client.search_tracks(q, limit, preferred_langs=preferred_langs),
+            deezer_client.search_tracks(q, min(limit, 15)),
+        )
+        seen = {re.sub(r"[^a-z0-9]", "", t.title.lower()) for t in js_tracks}
+        merged = list(js_tracks) + [t for t in dz_tracks if re.sub(r"[^a-z0-9]", "", t.title.lower()) not in seen]
+        return {"tracks": merged[:limit]}
     if type == "artists":
-        return {"artists": await saavn_client.search_artists(q, limit)}
+        js_a, dz_a = await asyncio.gather(saavn_client.search_artists(q, limit), deezer_client.search_artists(q, limit))
+        seen = {a.name.lower() for a in dz_a}
+        return {"artists": (dz_a + [a for a in js_a if a.name.lower() not in seen])[:limit]}
     if type == "albums":
-        return {"albums": await saavn_client.search_albums(q, limit)}
+        js_al, dz_al = await asyncio.gather(saavn_client.search_albums(q, limit), deezer_client.search_albums(q, limit))
+        seen = {al.title.lower() for al in dz_al}
+        return {"albums": (dz_al + [al for al in js_al if al.title.lower() not in seen])[:limit]}
     if type == "playlists":
-        return {"playlists": await saavn_client.search_playlists(q, limit)}
+        js_pl, dz_pl = await asyncio.gather(saavn_client.search_playlists(q, limit), deezer_client.search_playlists(q, limit))
+        seen = {pl.title.lower() for pl in js_pl}
+        return {"playlists": (js_pl + [pl for pl in dz_pl if pl.title.lower() not in seen])[:limit]}
 
-    tracks, artists_res, albums, playlists = await asyncio.gather(
+    tracks, dz_tracks, js_artists, dz_artists, js_albums, dz_albums, playlists = await asyncio.gather(
         saavn_client.search_tracks(q, min(limit, 20), preferred_langs=preferred_langs),
-        saavn_client.search_artists(q, 8),
-        saavn_client.search_albums(q, 8),
+        deezer_client.search_tracks(q, 10),
+        saavn_client.search_artists(q, 6),
+        deezer_client.search_artists(q, 6),
+        saavn_client.search_albums(q, 6),
+        deezer_client.search_albums(q, 6),
         saavn_client.search_playlists(q, 8),
     )
+
+    seen_t = {re.sub(r"[^a-z0-9]", "", t.title.lower()) for t in tracks}
+    merged_tracks = list(tracks) + [t for t in dz_tracks if re.sub(r"[^a-z0-9]", "", t.title.lower()) not in seen_t]
+
+    seen_a = {a.name.lower() for a in dz_artists}
+    artists_res = (dz_artists + [a for a in js_artists if a.name.lower() not in seen_a])[:10]
+
+    seen_al = {al.title.lower() for al in dz_albums}
+    albums = (dz_albums + [al for al in js_albums if al.title.lower() not in seen_al])[:10]
 
     # Pick the best Spotify-style "Top Result" across artists, tracks, and albums
     top_result = None
@@ -204,11 +256,11 @@ async def search(
         if a_score > best_score:
             best_score = a_score
             top_result = {"kind": "artist", "item": artists_res[0]}
-    if tracks:
-        t_score = _score_track(tracks[0], q, preferred_langs=preferred_langs)
+    if merged_tracks:
+        t_score = _score_track(merged_tracks[0], q, preferred_langs=preferred_langs)
         if t_score > best_score:
             best_score = t_score
-            top_result = {"kind": "track", "item": tracks[0]}
+            top_result = {"kind": "track", "item": merged_tracks[0]}
     if albums:
         al_score = _score_named_item(albums[0].title, q)
         if al_score > best_score:
@@ -216,7 +268,7 @@ async def search(
 
     return {
         "top_result": top_result,
-        "tracks": tracks,
+        "tracks": merged_tracks[:20],
         "artists": artists_res,
         "albums": albums,
         "playlists": playlists,
@@ -225,7 +277,7 @@ async def search(
 
 @router.get("/artists/{artist_id}", response_model=ArtistDetail)
 async def get_artist(artist_id: str):
-    detail = await saavn_client.get_artist(artist_id)
+    detail = await (deezer_client.get_artist(artist_id) if is_deezer_id(artist_id) else saavn_client.get_artist(artist_id))
     if not detail:
         raise HTTPException(status_code=404, detail="Artist not found")
     return detail
@@ -233,7 +285,7 @@ async def get_artist(artist_id: str):
 
 @router.get("/albums/{album_id}", response_model=AlbumDetail)
 async def get_album(album_id: str):
-    detail = await saavn_client.get_album(album_id)
+    detail = await (deezer_client.get_album(album_id) if is_deezer_id(album_id) else saavn_client.get_album(album_id))
     if not detail:
         raise HTTPException(status_code=404, detail="Album not found")
     return detail
@@ -242,10 +294,80 @@ async def get_album(album_id: str):
 @router.get("/playlists/{playlist_id}", response_model=PlaylistDetail)
 async def get_playlist(playlist_id: str):
     # Returns 200 with tracks=[] even if empty — UI decides how to present it.
-    detail = await saavn_client.get_playlist(playlist_id)
+    detail = await (deezer_client.get_playlist(playlist_id) if is_deezer_id(playlist_id) else saavn_client.get_playlist(playlist_id))
     if not detail:
         raise HTTPException(status_code=404, detail="Playlist not found")
     return detail
+
+
+class ResolveTrackBody(BaseModel):
+    id: str
+    title: str
+    artist_name: str = ""
+    duration_sec: int = 0
+
+
+@router.post("/resolve")
+async def resolve_playable_audio(body: ResolveTrackBody):
+    """Lazily resolve a Deezer metadata track to a playable JioSaavn 320kbps stream and cache globally."""
+    cache_key = f"resolve:{body.id}"
+    cached = catalog_cache.get(cache_key)
+    if cached is not None:
+        return cached
+
+    pool = get_pool()
+    if pool:
+        async with pool.acquire() as conn:
+            row = await conn.fetchrow(
+                "SELECT payload FROM catalog_cache WHERE cache_key = $1 AND expires_at > now()",
+                cache_key,
+            )
+        if row:
+            data = row["payload"] if isinstance(row["payload"], dict) else json.loads(row["payload"])
+            catalog_cache.set(cache_key, data, ttl_seconds=86400)
+            return data
+
+    primary_artist = body.artist_name.split(",")[0].strip()
+    query = f"{body.title} {primary_artist}".strip()
+    candidates = await saavn_client.search_tracks(query, limit=8)
+    playable = [c for c in candidates if c.audio_url]
+    if not playable:
+        raise HTTPException(status_code=404, detail="No playable stream found for this track")
+
+    def _match_score(c: Track) -> float:
+        s = _score_track(c, query)
+        if body.duration_sec > 0 and c.duration_sec > 0:
+            diff = abs(c.duration_sec - body.duration_sec)
+            if diff <= 5:
+                s += 30
+            elif diff > 25:
+                s -= 25
+        return s
+
+    best = max(playable, key=_match_score)
+    result = {
+        "audio_url": best.audio_url,
+        "resolved_id": best.id,
+        "cover_url": best.cover_url,
+        "duration_sec": best.duration_sec,
+    }
+    catalog_cache.set(cache_key, result, ttl_seconds=86400)
+    if pool:
+        try:
+            async with pool.acquire() as conn:
+                await conn.execute(
+                    """
+                    INSERT INTO catalog_cache (cache_key, payload, expires_at, updated_at)
+                    VALUES ($1, $2::jsonb, now() + interval '24 hours', now())
+                    ON CONFLICT (cache_key) DO UPDATE
+                    SET payload = EXCLUDED.payload, expires_at = EXCLUDED.expires_at, updated_at = now()
+                    """,
+                    cache_key,
+                    json.dumps(result),
+                )
+        except Exception:
+            pass
+    return result
 
 
 @router.get("/tracks/{track_id}/suggestions")
