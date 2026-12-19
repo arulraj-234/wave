@@ -1,0 +1,19 @@
+{
+  "appId": "com.kepo.player",
+  "appName": "Kepo",
+  "webDir": "dist",
+  "server": {
+    "url": "https://kepo-kappa.vercel.app",
+    "errorPath": "index.html",
+    "cleartext": false,
+    "androidScheme": "https"
+  },
+  "android": {
+    "backgroundColor": "#0a0a0a"
+  },
+  "plugins": {
+    "CapacitorHttp": {
+      "enabled": true
+    }
+  }
+}

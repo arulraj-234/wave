@@ -1,7 +1,4 @@
 <?xml version='1.0' encoding='utf-8'?>
 <resources>
-    <string name="app_name">Wave</string>
-    <string name="title_activity_main">Wave</string>
-    <string name="package_name">com.wave.app</string>
-    <string name="custom_url_scheme">com.wave.app</string>
+    <!-- App name / package / URL scheme are injected per productFlavor in build.gradle -->
 </resources>
