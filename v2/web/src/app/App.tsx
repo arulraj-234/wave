@@ -1,4 +1,4 @@
-import { Home, Library, LogIn, LogOut, Search } from 'lucide-react';
+import { Home, Library, LogIn, LogOut, Search, BarChart3 } from 'lucide-react';
 import { BrowserRouter, NavLink, Route, Routes, useNavigate } from 'react-router-dom';
 import { useQueryClient } from '@tanstack/react-query';
 import { AuthCallbackPage, LoginPage, OnboardingPage, RegisterPage } from '../modules/auth/AuthPages';
@@ -6,6 +6,7 @@ import { AlbumDetailPage, ArtistDetailPage, PlaylistDetailPage } from '../module
 import { HomePage } from '../modules/listener/HomePage';
 import { LibraryPage } from '../modules/listener/LibraryPage';
 import { SearchPage } from '../modules/listener/SearchPage';
+import { StatsPage } from '../modules/listener/StatsPage';
 import { BottomPlayer } from '../modules/player/BottomPlayer';
 import { PlayerProvider } from '../modules/player/PlayerContext';
 import { clearAuthSession, getToken } from '../shared/api';
@@ -45,6 +46,9 @@ function ShellLayout({ children }: { children: React.ReactNode }) {
         </NavLink>
         <NavLink to="/library" className={navClass}>
           <Library className="w-4 h-4" /> Library
+        </NavLink>
+        <NavLink to="/stats" className={navClass}>
+          <BarChart3 className="w-4 h-4" /> Stats
         </NavLink>
         {loggedIn ? (
           <button
@@ -129,6 +133,7 @@ export function App() {
           <Route path="/" element={<ShellLayout><HomePage /></ShellLayout>} />
           <Route path="/search" element={<ShellLayout><SearchPage /></ShellLayout>} />
           <Route path="/library" element={<ShellLayout><LibraryPage /></ShellLayout>} />
+          <Route path="/stats" element={<ShellLayout><StatsPage /></ShellLayout>} />
           <Route path="/library/playlist/:id" element={<ShellLayout><PlaylistDetailPage isLocal /></ShellLayout>} />
           <Route path="/artist/:id" element={<ShellLayout><ArtistDetailPage /></ShellLayout>} />
           <Route path="/album/:id" element={<ShellLayout><AlbumDetailPage /></ShellLayout>} />

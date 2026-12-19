@@ -1,5 +1,5 @@
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
-import { Plus } from 'lucide-react';
+import { BarChart3, Plus } from 'lucide-react';
 import { useNavigate } from 'react-router-dom';
 import { apiRequest, getToken } from '../../shared/api';
 import { MediaCard } from '../../shared/components/MediaCard';
@@ -53,23 +53,34 @@ export function LibraryPage() {
   }
 
   return (
-    <div className="space-y-10 pb-28">
-      <div className="flex items-center justify-between">
+    <div className="space-y-10 pb-8">
+      <div className="flex flex-wrap items-center justify-between gap-3">
         <h1 className="text-2xl md:text-3xl font-black tracking-tight">Library</h1>
-        <button
-          type="button"
-          onClick={() => {
-            const name = prompt('Playlist name');
-            if (name?.trim()) createPlaylist.mutate(name.trim());
-          }}
-          className="inline-flex items-center gap-1.5 px-4 py-2 rounded-full bg-white text-black text-xs font-bold hover:bg-white/90"
-        >
-          <Plus className="w-4 h-4" />
-          New Playlist
-        </button>
+        <div className="flex items-center gap-2">
+          <button
+            type="button"
+            onClick={() => navigate('/stats')}
+            className="inline-flex items-center gap-1.5 px-4 py-2 rounded-full bg-white/[0.07] hover:bg-white/[0.12] text-white text-xs font-semibold transition-colors"
+          >
+            <BarChart3 className="w-4 h-4" />
+            Stats
+          </button>
+          <button
+            type="button"
+            onClick={() => {
+              const name = prompt('Playlist name');
+              if (name?.trim()) createPlaylist.mutate(name.trim());
+            }}
+            style={{ backgroundColor: 'rgb(var(--kepo-accent))' }}
+            className="inline-flex items-center gap-1.5 px-4 py-2 rounded-full text-black text-xs font-bold hover:opacity-90"
+          >
+            <Plus className="w-4 h-4" />
+            New Playlist
+          </button>
+        </div>
       </div>
 
-      {/* Playlists (including 0, 1, or 2-song user playlists) */}
+      {/* Your Playlists (0, 1, 2+ tracks always shown) */}
       <section className="space-y-3">
         <h2 className="text-lg font-bold">Your Playlists</h2>
         {playlistsQuery.isError ? (
@@ -90,6 +101,24 @@ export function LibraryPage() {
           <EmptyState title="No playlists yet" description="Create your first playlist — even 1 or 2 tracks works." />
         )}
       </section>
+
+      {/* Saved External Playlists */}
+      {Boolean(playlistsQuery.data?.saved.length) && (
+        <section className="space-y-3">
+          <h2 className="text-lg font-bold">Saved Playlists</h2>
+          <div className="flex gap-3 overflow-x-auto no-scrollbar">
+            {playlistsQuery.data!.saved.map((pl) => (
+              <MediaCard
+                key={`${pl.source}:${pl.id}`}
+                title={pl.title}
+                subtitle={pl.song_count ? `${pl.song_count} tracks` : 'Saved'}
+                image={pl.cover_url}
+                onClick={() => navigate(`/playlist/${pl.id}`)}
+              />
+            ))}
+          </div>
+        </section>
+      )}
 
       {/* Followed Artists */}
       <section className="space-y-3">

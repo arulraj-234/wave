@@ -1,4 +1,4 @@
-import { Check, CornerDownRight, Heart, ListPlus, Music, Pause, Play, Plus } from 'lucide-react';
+import { Check, CornerDownRight, Heart, ListPlus, Music, Pause, Play, Plus, Trash2 } from 'lucide-react';
 import { useState } from 'react';
 import { Link } from 'react-router-dom';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
@@ -15,6 +15,7 @@ export function TrackRow({
   isLiked,
   onPlay,
   onToggleLike,
+  onRemove,
 }: {
   track: Track;
   index?: number;
@@ -23,6 +24,7 @@ export function TrackRow({
   isLiked: boolean;
   onPlay: () => void;
   onToggleLike?: () => void;
+  onRemove?: () => void;
 }) {
   const { addToQueue, playNextInQueue } = usePlayer();
   const qc = useQueryClient();
@@ -228,6 +230,21 @@ export function TrackRow({
           aria-label={isLiked ? 'Remove like' : 'Like track'}
         >
           <Heart className={`w-4 h-4 ${isLiked ? 'fill-current' : ''}`} />
+        </button>
+      )}
+
+      {onRemove && (
+        <button
+          type="button"
+          onClick={(e) => {
+            e.stopPropagation();
+            onRemove();
+          }}
+          className="p-1.5 rounded-full text-brand-muted opacity-0 group-hover:opacity-100 hover:text-red-300 transition-all"
+          title="Remove from playlist"
+          aria-label="Remove from playlist"
+        >
+          <Trash2 className="w-4 h-4" />
         </button>
       )}
 

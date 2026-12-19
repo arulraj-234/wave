@@ -21,6 +21,12 @@ class CreatePlaylistBody(BaseModel):
     is_public: bool = True
 
 
+class UpdatePlaylistBody(BaseModel):
+    title: str = Field(min_length=1, max_length=120)
+    description: str = ""
+    is_public: bool = True
+
+
 def _decode_json(val: Any) -> dict[str, Any]:
     return val if isinstance(val, dict) else json.loads(val or "{}")
 
@@ -227,3 +233,84 @@ async def add_track_to_playlist(playlist_id: str, body: ExternalItemBody, curren
             playlist_id, body.source, body.external_id, next_pos, json.dumps(body.snapshot),
         )
     return {"added": True}
+
+
+@router.patch("/playlists/{playlist_id}")
+async def update_user_playlist(playlist_id: str, body: UpdatePlaylistBody, current_user: dict = Depends(get_current_user)):
+    pool = _require_pool()
+    async with pool.acquire() as conn:
+        row = await conn.fetchrow(
+            """
+            UPDATE playlists
+            SET title = $1, description = $2, is_public = $3, updated_at = now()
+            WHERE id = $4::uuid AND user_id = $5::uuid
+            RETURNING id, title, description, cover_url, is_public
+            """,
+            body.title.strip(), body.description.strip(), body.is_public, playlist_id, current_user["sub"],
+        )
+    if not row:
+        raise HTTPException(status_code=404, detail="Playlist not found")
+    return {
+        "playlist": {
+            "id": str(row["id"]),
+            "source": "local",
+            "title": row["title"],
+            "description": row["description"],
+            "cover_url": row["cover_url"],
+            "is_user_owned": True,
+        }
+    }
+
+
+@router.delete("/playlists/{playlist_id}")
+async def delete_user_playlist(playlist_id: str, current_user: dict = Depends(get_current_user)):
+    pool = _require_pool()
+    async with pool.acquire() as conn:
+        res = await conn.execute(
+            "DELETE FROM playlists WHERE id = $1::uuid AND user_id = $2::uuid",
+            playlist_id, current_user["sub"],
+        )
+    if not res.endswith("1"):
+        raise HTTPException(status_code=404, detail="Playlist not found")
+    return {"deleted": True}
+
+
+@router.delete("/playlists/{playlist_id}/tracks")
+async def remove_track_from_playlist(
+    playlist_id: str,
+    source: SourceType,
+    external_id: str,
+    current_user: dict = Depends(get_current_user),
+):
+    pool = _require_pool()
+    async with pool.acquire() as conn:
+        pl = await conn.fetchrow("SELECT user_id FROM playlists WHERE id = $1::uuid", playlist_id)
+        if not pl or str(pl["user_id"]) != current_user["sub"]:
+            raise HTTPException(status_code=404, detail="Playlist not found")
+        await conn.execute(
+            "DELETE FROM playlist_tracks WHERE playlist_id = $1::uuid AND source = $2 AND external_id = $3",
+            playlist_id, source, external_id,
+        )
+    return {"removed": True}
+
+
+@router.post("/playlists/saved/toggle")
+async def toggle_saved_playlist(body: ExternalItemBody, current_user: dict = Depends(get_current_user)):
+    pool = _require_pool()
+    uid = current_user["sub"]
+    async with pool.acquire() as conn:
+        deleted = await conn.execute(
+            "DELETE FROM saved_playlists WHERE user_id = $1::uuid AND source = $2 AND external_id = $3",
+            uid, body.source, body.external_id,
+        )
+        if deleted.endswith("1"):
+            return {"saved": False}
+        await conn.execute(
+            """
+            INSERT INTO saved_playlists (user_id, source, external_id, snapshot)
+            VALUES ($1::uuid, $2, $3, $4::jsonb)
+            ON CONFLICT DO NOTHING
+            """,
+            uid, body.source, body.external_id, json.dumps(body.snapshot),
+        )
+    return {"saved": True}

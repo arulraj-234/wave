@@ -1,11 +1,11 @@
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
-import { ArrowLeft, Check, Play, UserPlus } from 'lucide-react';
+import { ArrowLeft, Bookmark, Check, Pencil, Play, Trash2, UserPlus } from 'lucide-react';
 import { useNavigate, useParams } from 'react-router-dom';
 import { apiRequest, getToken } from '../../shared/api';
 import { MediaCard } from '../../shared/components/MediaCard';
 import { EmptyState, ErrorState } from '../../shared/components/StateViews';
 import { TrackRow } from '../../shared/components/TrackRow';
-import type { AlbumDetail, ArtistDetail, ArtistSummary, PlaylistDetail } from '../../shared/types';
+import type { AlbumDetail, ArtistDetail, ArtistSummary, PlaylistDetail, PlaylistSummary, Track } from '../../shared/types';
 import { usePlayer } from '../player/PlayerContext';
 
 export function ArtistDetailPage() {
@@ -188,20 +188,80 @@ export function AlbumDetailPage() {
 export function PlaylistDetailPage({ isLocal = false }: { isLocal?: boolean }) {
   const { id } = useParams();
   const navigate = useNavigate();
+  const qc = useQueryClient();
   const { currentTrack, isPlaying, likedIds, playTrack, toggleLike } = usePlayer();
+  const loggedIn = Boolean(getToken());
 
   const endpoint = isLocal ? `/v2/library/playlists/${id}` : `/v2/catalog/playlists/${id}`;
   const { data, isLoading, isError, refetch } = useQuery({
-    queryKey: ['playlist', isLocal ? 'local' : 'jiosaavn', id],
+    queryKey: ['playlist', isLocal ? 'local' : 'catalog', id],
     queryFn: () => apiRequest<PlaylistDetail>(endpoint),
     enabled: Boolean(id),
+  });
+
+  const savedQuery = useQuery({
+    queryKey: ['library', 'playlists'],
+    queryFn: () => apiRequest<{ owned: PlaylistSummary[]; saved: PlaylistSummary[] }>('/v2/library/playlists'),
+    enabled: loggedIn && !isLocal,
+  });
+
+  const isSaved = Boolean(id && savedQuery.data?.saved.some((p) => p.id === id));
+
+  const saveMutation = useMutation({
+    mutationFn: () =>
+      apiRequest<{ saved: boolean }>('/v2/library/playlists/saved/toggle', {
+        method: 'POST',
+        body: JSON.stringify({
+          source: data!.source || 'jiosaavn',
+          external_id: data!.id,
+          snapshot: {
+            id: data!.id,
+            source: data!.source || 'jiosaavn',
+            title: data!.title,
+            cover_url: data!.cover_url,
+            song_count: data!.song_count,
+          },
+        }),
+      }),
+    onSuccess: () => qc.invalidateQueries({ queryKey: ['library', 'playlists'] }),
+  });
+
+  const renameMutation = useMutation({
+    mutationFn: (title: string) =>
+      apiRequest(`/v2/library/playlists/${id}`, {
+        method: 'PATCH',
+        body: JSON.stringify({ title }),
+      }),
+    onSuccess: () => {
+      qc.invalidateQueries({ queryKey: ['playlist', 'local', id] });
+      qc.invalidateQueries({ queryKey: ['library', 'playlists'] });
+    },
+  });
+
+  const deleteMutation = useMutation({
+    mutationFn: () => apiRequest(`/v2/library/playlists/${id}`, { method: 'DELETE' }),
+    onSuccess: () => {
+      qc.invalidateQueries({ queryKey: ['library', 'playlists'] });
+      navigate('/library', { replace: true });
+    },
+  });
+
+  const removeTrackMutation = useMutation({
+    mutationFn: (track: Track) =>
+      apiRequest(`/v2/library/playlists/${id}/tracks?source=${encodeURIComponent(track.source)}&external_id=${encodeURIComponent(track.id)}`, {
+        method: 'DELETE',
+      }),
+    onSuccess: () => {
+      qc.invalidateQueries({ queryKey: ['playlist', 'local', id] });
+      qc.invalidateQueries({ queryKey: ['library', 'playlists'] });
+    },
   });
 
   if (isLoading) return <p className="text-sm text-brand-muted">Loading playlist...</p>;
   if (isError || !data) return <ErrorState message="Couldn't load this playlist." onRetry={() => refetch()} />;
 
   return (
-    <div className="space-y-8 pb-28">
+    <div className="space-y-8 pb-8">
       <button onClick={() => navigate(-1)} className="inline-flex items-center gap-1.5 text-xs text-brand-muted hover:text-white">
         <ArrowLeft className="w-4 h-4" /> Back
       </button>
@@ -216,15 +276,62 @@ export function PlaylistDetailPage({ isLocal = false }: { isLocal?: boolean }) {
           </p>
           <h1 className="text-3xl md:text-4xl font-black tracking-tight mt-1">{data.title}</h1>
           {data.description && <p className="text-sm text-brand-muted mt-1 max-w-lg">{data.description}</p>}
-          <p className="text-xs text-brand-muted mt-1">{data.tracks.length} {data.tracks.length === 1 ? 'track' : 'tracks'}</p>
-          {data.tracks.length > 0 && (
-            <button
-              onClick={() => playTrack(data.tracks[0], data.tracks)}
-              className="mt-4 inline-flex items-center gap-2 px-5 py-2.5 rounded-full bg-white text-black text-xs font-bold"
-            >
-              <Play className="w-4 h-4 fill-current" /> Play
-            </button>
-          )}
+          <p className="text-xs text-brand-muted mt-1 font-mono">
+            {data.tracks.length} {data.tracks.length === 1 ? 'track' : 'tracks'}
+          </p>
+          <div className="mt-4 flex flex-wrap items-center justify-center sm:justify-start gap-2.5">
+            {data.tracks.length > 0 && (
+              <button
+                onClick={() => playTrack(data.tracks[0], data.tracks)}
+                style={{ backgroundColor: 'rgb(var(--kepo-accent))' }}
+                className="inline-flex items-center gap-2 px-5 py-2.5 rounded-full text-black text-xs font-bold hover:opacity-90"
+              >
+                <Play className="w-4 h-4 fill-current" /> Play
+              </button>
+            )}
+            {!isLocal && (
+              <button
+                type="button"
+                onClick={() => (loggedIn ? saveMutation.mutate() : navigate('/login'))}
+                disabled={saveMutation.isPending}
+                className={`inline-flex items-center gap-1.5 px-4 py-2.5 rounded-full text-xs font-bold border transition-colors ${
+                  isSaved
+                    ? 'bg-white/[0.12] border-white/25 text-white'
+                    : 'border-white/20 text-brand-primary hover:border-white/40 hover:text-white'
+                }`}
+              >
+                <Bookmark className={`w-3.5 h-3.5 ${isSaved ? 'fill-current' : ''}`} />
+                {isSaved ? 'Saved' : 'Save'}
+              </button>
+            )}
+            {isLocal && data.is_user_owned && (
+              <>
+                <button
+                  type="button"
+                  onClick={() => {
+                    const next = prompt('Rename playlist:', data.title);
+                    if (next?.trim() && next.trim() !== data.title) {
+                      renameMutation.mutate(next.trim());
+                    }
+                  }}
+                  className="inline-flex items-center gap-1.5 px-4 py-2.5 rounded-full text-xs font-bold border border-white/20 text-brand-primary hover:border-white/40 hover:text-white"
+                >
+                  <Pencil className="w-3.5 h-3.5" /> Rename
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    if (confirm(`Delete "${data.title}"?`)) {
+                      deleteMutation.mutate();
+                    }
+                  }}
+                  className="inline-flex items-center gap-1.5 px-4 py-2.5 rounded-full text-xs font-bold border border-red-500/30 text-red-300 hover:bg-red-500/10"
+                >
+                  <Trash2 className="w-3.5 h-3.5" /> Delete
+                </button>
+              </>
+            )}
+          </div>
         </div>
       </div>
 
@@ -240,12 +347,13 @@ export function PlaylistDetailPage({ isLocal = false }: { isLocal?: boolean }) {
               isLiked={likedIds.has(`${track.source}:${track.id}`)}
               onPlay={() => playTrack(track, data.tracks)}
               onToggleLike={() => toggleLike(track)}
+              onRemove={isLocal && data.is_user_owned ? () => removeTrackMutation.mutate(track) : undefined}
             />
           ))}
         </div>
       ) : (
         <EmptyState
-          title={isLocal ? 'This playlist is empty' : "Couldn't load tracks from JioSaavn"}
+          title={isLocal ? 'This playlist is empty' : "Couldn't load tracks"}
           description={isLocal ? 'Search for tracks to start building your playlist.' : 'The upstream playlist returned no playable tracks right now.'}
           actionLabel={isLocal ? 'Search tracks' : 'Retry'}
           onAction={() => (isLocal ? navigate('/search') : refetch())}

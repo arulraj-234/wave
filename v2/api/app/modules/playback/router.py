@@ -90,3 +90,89 @@ async def get_recent_tracks(current_user: dict = Depends(get_current_user)):
             for r in sorted_rows
         ]
     }
+
+
+@router.get("/stats")
+async def get_listener_stats(current_user: dict = Depends(get_current_user)):
+    pool = get_pool()
+    if not pool:
+        raise HTTPException(status_code=503, detail="Database not configured")
+    uid = current_user["sub"]
+    async with pool.acquire() as conn:
+        summary = await conn.fetchrow(
+            """
+            SELECT
+                (SELECT COUNT(*)::int FROM streams WHERE user_id = $1::uuid) AS total_streams,
+                (SELECT COALESCE(SUM(CASE WHEN listen_seconds > 0 THEN listen_seconds ELSE duration_seconds END), 0)::bigint FROM streams WHERE user_id = $1::uuid) AS total_seconds,
+                (SELECT COUNT(DISTINCT (source || ':' || external_id))::int FROM streams WHERE user_id = $1::uuid) AS unique_tracks,
+                (SELECT COUNT(*)::int FROM liked_tracks WHERE user_id = $1::uuid) AS liked_count,
+                (SELECT COUNT(*)::int FROM followed_artists WHERE user_id = $1::uuid) AS following_count,
+                (SELECT COUNT(*)::int FROM playlists WHERE user_id = $1::uuid) AS playlists_count
+            """,
+            uid,
+        )
+        top_tracks_rows = await conn.fetch(
+            """
+            SELECT source, external_id,
+                   MAX(title) AS title,
+                   MAX(artist_names) AS artist_names,
+                   MAX(cover_url) AS cover_url,
+                   (ARRAY_AGG(snapshot ORDER BY streamed_at DESC))[1] AS snapshot,
+                   COUNT(*)::int AS play_count
+            FROM streams
+            WHERE user_id = $1::uuid
+            GROUP BY source, external_id
+            ORDER BY play_count DESC
+            LIMIT 5
+            """,
+            uid,
+        )
+        top_artists_rows = await conn.fetch(
+            """
+            SELECT artist_names AS name, COUNT(*)::int AS play_count
+            FROM streams
+            WHERE user_id = $1::uuid AND artist_names != ''
+            GROUP BY artist_names
+            ORDER BY play_count DESC
+            LIMIT 5
+            """,
+            uid,
+        )
+        top_langs_rows = await conn.fetch(
+            """
+            SELECT LOWER(language) AS language, COUNT(*)::int AS play_count
+            FROM streams
+            WHERE user_id = $1::uuid AND language != ''
+            GROUP BY LOWER(language)
+            ORDER BY play_count DESC
+            LIMIT 5
+            """,
+            uid,
+        )
+
+    top_tracks = []
+    for r in top_tracks_rows:
+        snap = r["snapshot"] if isinstance(r["snapshot"], dict) else json.loads(r["snapshot"] or "{}")
+        top_tracks.append({
+            "source": r["source"],
+            "id": r["external_id"],
+            **snap,
+            "title": r["title"] or snap.get("title", ""),
+            "artist_name": r["artist_names"] or snap.get("artist_name", ""),
+            "cover_url": r["cover_url"] or snap.get("cover_url", ""),
+            "play_count": r["play_count"],
+        })
+
+    return {
+        "summary": {
+            "total_streams": summary["total_streams"],
+            "total_minutes": int((summary["total_seconds"] or 0) // 60),
+            "unique_tracks": summary["unique_tracks"],
+            "liked_count": summary["liked_count"],
+            "following_count": summary["following_count"],
+            "playlists_count": summary["playlists_count"],
+        },
+        "top_tracks": top_tracks,
+        "top_artists": [{"name": r["name"], "play_count": r["play_count"]} for r in top_artists_rows],
+        "top_languages": [{"language": r["language"], "play_count": r["play_count"]} for r in top_langs_rows],
+    }
