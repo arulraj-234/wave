@@ -37,12 +37,25 @@ export class ApiError extends Error {
 
 export async function apiRequest<T>(path: string, init: RequestInit = {}): Promise<T> {
   const token = getToken();
-  const headers = new Headers(init.headers);
-  if (init.body && !headers.has('Content-Type')) {
-    headers.set('Content-Type', 'application/json');
+  // Use a plain object rather than `new Headers()` so CapacitorHttp's native fetch patcher
+  // preserves Content-Type and Authorization reliably on Android.
+  const headers: Record<string, string> = {};
+  if (init.headers instanceof Headers) {
+    init.headers.forEach((value, key) => {
+      headers[key] = value;
+    });
+  } else if (Array.isArray(init.headers)) {
+    for (const [key, value] of init.headers) {
+      headers[key] = value;
+    }
+  } else if (init.headers) {
+    Object.assign(headers, init.headers);
+  }
+  if (init.body && !Object.keys(headers).some((k) => k.toLowerCase() === 'content-type')) {
+    headers['Content-Type'] = 'application/json';
   }
   if (token) {
-    headers.set('Authorization', `Bearer ${token}`);
+    headers['Authorization'] = `Bearer ${token}`;
   }
 
   const res = await fetch(`${API_BASE}${path}`, { ...init, headers });
