@@ -57,11 +57,16 @@ export function LandingPage() {
   };
 
   const navItems = [
-    { label: 'DISCOVER', action: () => navigate('/discover') },
-    { label: 'SEARCH', action: () => navigate('/search') },
-    { label: 'SIGN IN', action: () => setLoginOpen(true) },
-    { label: 'REGISTER', action: () => navigate('/register') },
+    { label: 'DISCOVER', angle: 45, action: () => navigate('/discover') },
+    { label: 'SEARCH', angle: 135, action: () => navigate('/search') },
+    { label: 'SIGN IN', angle: 225, action: () => setLoginOpen(true) },
+    { label: 'REGISTER', angle: 315, action: () => navigate('/register') },
   ];
+
+  const recordAngle =
+    hoveredNav === 'TUNE IN'
+      ? 360
+      : navItems.find((item) => item.label === hoveredNav)?.angle ?? 0;
 
   return (
     <div className="min-h-screen bg-[#0a0a0c] text-[#f4f4f2] relative overflow-hidden flex flex-col justify-between select-none">
@@ -84,46 +89,73 @@ export function LandingPage() {
         }}
       />
 
-      {/* Crisp monumental background emblem + razor-sharp orbital rings */}
+      {/* Dark Vinyl Record centerpiece that rotates smoothly as you hover different buttons */}
       <div
         aria-hidden="true"
         className="pointer-events-none absolute inset-0 flex items-center justify-center"
       >
-        <div className="relative flex items-center justify-center">
+        <div
+          className="relative rounded-full flex items-center justify-center transition-transform duration-700 ease-out"
+          style={{
+            width: 'min(78vw, 560px)',
+            height: 'min(78vw, 560px)',
+            transform: `rotate(${recordAngle}deg) scale(${hoveredNav ? 1.03 : 1})`,
+            background: [
+              // Diagonal vinyl light sheen
+              'conic-gradient(from 35deg, transparent 0deg, rgba(255,255,255,0.08) 28deg, transparent 62deg, transparent 180deg, rgba(255,255,255,0.07) 210deg, transparent 245deg)',
+              // Fine pressed vinyl grooves
+              'repeating-radial-gradient(circle at center, #0e0e11 0px, #0e0e11 2px, #17171b 3px, #0b0b0e 4px)',
+            ].join(', '),
+            boxShadow: hoveredNav
+              ? '0 0 0 1px rgba(255,255,255,0.14), 0 0 90px rgba(217,32,39,0.22), 0 28px 80px rgba(0,0,0,0.85)'
+              : '0 0 0 1px rgba(255,255,255,0.08), 0 0 55px rgba(217,32,39,0.12), 0 24px 70px rgba(0,0,0,0.8)',
+          }}
+        >
+          {/* Lead-in / run-out groove accent rings */}
           <div
-            className="rounded-full border border-white/[0.06] transition-transform duration-700"
-            style={{
-              width: 'min(74vw, 560px)',
-              height: 'min(74vw, 560px)',
-              transform: hoveredNav ? 'scale(1.04)' : 'scale(1)',
-            }}
+            className="absolute rounded-full border border-white/[0.08]"
+            style={{ width: '92%', height: '92%' }}
           />
           <div
-            className="absolute rounded-full border border-dashed border-white/[0.09] transition-transform duration-700"
-            style={{
-              width: 'min(56vw, 410px)',
-              height: 'min(56vw, 410px)',
-              transform: hoveredNav ? 'rotate(18deg) scale(1.02)' : 'rotate(0deg)',
-            }}
+            className="absolute rounded-full border border-white/[0.06]"
+            style={{ width: '68%', height: '68%' }}
           />
+
+          {/* Tiny groove markers around the record edge so rotation reads clearly */}
+          {[0, 90, 180, 270].map((deg) => (
+            <span
+              key={deg}
+              className="absolute w-1 h-3 bg-[#d92027]/70"
+              style={{
+                top: '50%',
+                left: '50%',
+                transform: `translate(-50%, -50%) rotate(${deg}deg) translateY(calc(min(78vw, 560px) * -0.44))`,
+              }}
+            />
+          ))}
+
+          {/* Matte dark + crimson center vinyl label */}
           <div
-            className="absolute rounded-full border border-[#d92027]/30 transition-all duration-500"
+            className="absolute rounded-full bg-[#111113] border border-[#d92027]/55 flex items-center justify-center"
             style={{
-              width: 'min(36vw, 250px)',
-              height: 'min(36vw, 250px)',
-              boxShadow: hoveredNav
-                ? '0 0 80px rgba(217,32,39,0.32), inset 0 0 40px rgba(217,32,39,0.14)'
-                : '0 0 50px rgba(217,32,39,0.16), inset 0 0 28px rgba(217,32,39,0.08)',
+              width: 'min(34vw, 220px)',
+              height: 'min(34vw, 220px)',
+              boxShadow: 'inset 0 0 36px rgba(217,32,39,0.22), 0 0 24px rgba(0,0,0,0.75)',
             }}
-          />
-          <img
-            src="/kepo-mark-light.png"
-            alt=""
-            className="absolute w-32 sm:w-44 h-auto object-contain opacity-90 drop-shadow-[0_0_28px_rgba(217,32,39,0.45)] transition-transform duration-500"
-            style={{
-              transform: hoveredNav ? 'scale(1.06)' : 'scale(1)',
-            }}
-          />
+          >
+            <div className="absolute inset-3 rounded-full border border-dashed border-white/15" />
+            <span className="absolute top-5 font-mono text-[8px] tracking-[0.28em] text-white/45 uppercase">
+              SIDE A · 33 RPM
+            </span>
+            <img
+              src="/kepo-mark-light.png"
+              alt=""
+              className="relative w-20 sm:w-28 h-auto object-contain opacity-95 drop-shadow-[0_0_22px_rgba(217,32,39,0.45)]"
+            />
+            <span className="absolute bottom-5 font-mono text-[8px] tracking-[0.28em] text-[#ff3b3f]/80 uppercase">
+              KEPO
+            </span>
+          </div>
         </div>
       </div>
 
@@ -147,6 +179,8 @@ export function LandingPage() {
           </Link>
           <button
             type="button"
+            onMouseEnter={() => setHoveredNav('TUNE IN')}
+            onMouseLeave={() => setHoveredNav(null)}
             onClick={() => setLoginOpen(true)}
             className="px-3.5 py-1.5 border border-white/80 text-[11px] font-mono uppercase tracking-wider text-white hover:bg-[#d92027] hover:border-[#d92027] transition-colors cursor-pointer"
           >
@@ -199,6 +233,8 @@ export function LandingPage() {
         {/* Minimal LED Hardware Widget -> opens Login */}
         <button
           type="button"
+          onMouseEnter={() => setHoveredNav('TUNE IN')}
+          onMouseLeave={() => setHoveredNav(null)}
           onClick={() => setLoginOpen(true)}
           className="shrink-0 w-28 sm:w-32 bg-[#141416] border border-white/20 p-2 hover:border-[#d92027] transition-colors cursor-pointer text-left"
         >
