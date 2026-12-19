@@ -64,7 +64,7 @@ export function TrackRow({
       }`}
     >
       {typeof index === 'number' && (
-        <span className="w-6 text-center text-xs text-brand-muted tabular-nums shrink-0">
+        <span className="w-6 text-center text-xs text-brand-muted font-mono tabular-nums shrink-0">
           {isActive && isPlaying ? <Pause className="w-3.5 h-3.5 mx-auto text-white" /> : index + 1}
         </span>
       )}
@@ -199,7 +199,7 @@ export function TrackRow({
         </button>
       )}
 
-      <span className="text-xs text-brand-muted tabular-nums w-10 text-right shrink-0">
+      <span className="text-xs text-brand-muted font-mono tabular-nums w-10 text-right shrink-0">
         {formatDuration(track.duration_sec)}
       </span>
     </div>

@@ -132,7 +132,7 @@ export function BottomPlayer() {
               <SkipForward className="w-5 h-5" />
             </button>
           </div>
-          <div className="w-full hidden sm:flex items-center gap-2 text-[11px] text-brand-muted tabular-nums">
+          <div className="w-full hidden sm:flex items-center gap-2 text-[11px] text-brand-muted font-mono tabular-nums">
             <span>{formatDuration(currentTime)}</span>
             <input
               type="range"
