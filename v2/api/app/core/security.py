@@ -1,3 +1,5 @@
+import hashlib
+import hmac
 from datetime import datetime, timedelta, timezone
 from typing import Any
 import bcrypt
@@ -13,7 +15,42 @@ def hash_password(password: str) -> str:
     return bcrypt.hashpw(password.encode("utf-8"), bcrypt.gensalt()).decode("utf-8")
 
 
+def _verify_werkzeug_hash(password: str, pwhash: str) -> bool:
+    """Verify legacy Flask/Werkzeug scrypt or pbkdf2:sha256 hashes from v1 TiDB."""
+    try:
+        method, salt, digest = pwhash.split("$", 2)
+    except ValueError:
+        return False
+
+    if method.startswith("scrypt:"):
+        try:
+            _, n_s, r_s, p_s = method.split(":")
+            derived = hashlib.scrypt(
+                password.encode("utf-8"),
+                salt=salt.encode("utf-8"),
+                n=int(n_s),
+                r=int(r_s),
+                p=int(p_s),
+                dklen=len(bytes.fromhex(digest)),
+            )
+            return hmac.compare_digest(derived.hex(), digest)
+        except Exception:
+            return False
+
+    if method.startswith("pbkdf2:sha256:"):
+        try:
+            iters = int(method.split(":")[2])
+            derived = hashlib.pbkdf2_hmac("sha256", password.encode("utf-8"), salt.encode("utf-8"), iters)
+            return hmac.compare_digest(derived.hex(), digest)
+        except Exception:
+            return False
+
+    return False
+
+
 def verify_password(password: str, password_hash: str) -> bool:
+    if password_hash.startswith(("scrypt:", "pbkdf2:")):
+        return _verify_werkzeug_hash(password, password_hash)
     try:
         return bcrypt.checkpw(password.encode("utf-8"), password_hash.encode("utf-8"))
     except ValueError:
