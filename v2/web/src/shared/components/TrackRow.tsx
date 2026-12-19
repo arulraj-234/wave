@@ -1,4 +1,4 @@
-import { Check, Heart, ListPlus, Music, Pause, Play, Plus } from 'lucide-react';
+import { Check, CornerDownRight, Heart, ListPlus, Music, Pause, Play, Plus } from 'lucide-react';
 import { useState } from 'react';
 import { Link } from 'react-router-dom';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
@@ -24,7 +24,7 @@ export function TrackRow({
   onPlay: () => void;
   onToggleLike?: () => void;
 }) {
-  const { addToQueue } = usePlayer();
+  const { addToQueue, playNextInQueue } = usePlayer();
   const qc = useQueryClient();
   const [menuOpen, setMenuOpen] = useState(false);
   const [addedTo, setAddedTo] = useState<string | null>(null);
@@ -140,6 +140,19 @@ export function TrackRow({
           )}
         </div>
       </div>
+
+      <button
+        type="button"
+        onClick={(e) => {
+          e.stopPropagation();
+          playNextInQueue(track);
+        }}
+        className="hidden sm:inline-flex p-1.5 rounded-full text-brand-muted opacity-0 group-hover:opacity-100 hover:text-white transition-all"
+        title="Play next"
+        aria-label="Play next"
+      >
+        <CornerDownRight className="w-4 h-4" />
+      </button>
 
       <button
         type="button"

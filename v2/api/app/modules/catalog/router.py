@@ -246,3 +246,14 @@ async def get_playlist(playlist_id: str):
     if not detail:
         raise HTTPException(status_code=404, detail="Playlist not found")
     return detail
+
+
+@router.get("/tracks/{track_id}/suggestions")
+async def get_track_suggestions(track_id: str, limit: int = Query(default=15, ge=1, le=30)):
+    tracks = await saavn_client.get_song_suggestions(track_id, limit=limit)
+    return {"tracks": tracks}
+
+
+@router.get("/tracks/{track_id}/lyrics")
+async def get_track_lyrics(track_id: str):
+    return await saavn_client.get_lyrics(track_id)

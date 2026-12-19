@@ -1,5 +1,20 @@
-import { Heart, ListMusic, Pause, Play, SkipBack, SkipForward, Trash2, Volume2, X } from 'lucide-react';
+import {
+  Heart,
+  ListMusic,
+  Maximize2,
+  Pause,
+  Play,
+  Repeat,
+  Repeat1,
+  Shuffle,
+  SkipBack,
+  SkipForward,
+  Trash2,
+  Volume2,
+  X,
+} from 'lucide-react';
 import { formatDuration } from '../../shared/api';
+import { NowPlayingModal } from './NowPlayingModal';
 import { usePlayer } from './PlayerContext';
 
 export function BottomPlayer() {
@@ -13,12 +28,18 @@ export function BottomPlayer() {
     queueIndex,
     likedIds,
     isQueueOpen,
+    shuffle,
+    repeatMode,
     togglePlay,
     playNext,
     playPrev,
     playFromQueue,
     removeFromQueue,
+    clearQueue,
     toggleQueue,
+    setIsNowPlayingOpen,
+    toggleShuffle,
+    cycleRepeat,
     seek,
     setVolume,
     toggleLike,
@@ -30,6 +51,8 @@ export function BottomPlayer() {
 
   return (
     <>
+      <NowPlayingModal />
+
       {isQueueOpen && (
         <aside className="fixed bottom-36 md:bottom-22 left-2 right-2 md:left-auto md:right-4 z-50 md:w-80 max-h-[55vh] flex flex-col rounded-2xl bg-brand-surface/98 backdrop-blur-xl border border-white/[0.1] shadow-2xl overflow-hidden">
           <div className="flex items-center justify-between px-4 py-3 border-b border-white/[0.06]">
@@ -37,14 +60,25 @@ export function BottomPlayer() {
               <h3 className="text-sm font-bold text-white">Up Next</h3>
               <p className="text-[11px] text-brand-muted font-mono">{queue.length} tracks</p>
             </div>
-            <button
-              type="button"
-              onClick={toggleQueue}
-              className="p-1.5 rounded-full text-brand-muted hover:text-white hover:bg-white/[0.08]"
-              aria-label="Close queue"
-            >
-              <X className="w-4 h-4" />
-            </button>
+            <div className="flex items-center gap-1">
+              {queue.length > 1 && (
+                <button
+                  type="button"
+                  onClick={clearQueue}
+                  className="px-2 py-1 rounded-lg text-[11px] font-semibold text-brand-muted hover:text-white hover:bg-white/[0.08]"
+                >
+                  Clear
+                </button>
+              )}
+              <button
+                type="button"
+                onClick={toggleQueue}
+                className="p-1.5 rounded-full text-brand-muted hover:text-white hover:bg-white/[0.08]"
+                aria-label="Close queue"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
           </div>
 
           <div className="flex-1 overflow-y-auto p-2 space-y-1">
@@ -114,16 +148,25 @@ export function BottomPlayer() {
           />
         </div>
 
+        {/* Left: Cover + Title (click to expand Now Playing) */}
         <div className="flex items-center gap-3 min-w-0 flex-1 md:flex-none md:w-1/3">
-          <img
-            src={currentTrack.cover_url}
-            alt={currentTrack.title}
-            className="w-10 h-10 md:w-12 md:h-12 rounded-lg object-cover bg-white/[0.06] shrink-0"
-          />
-          <div className="min-w-0">
-            <p className="text-xs md:text-sm font-semibold truncate text-white">{currentTrack.title}</p>
-            <p className="text-[11px] md:text-xs text-brand-muted truncate">{currentTrack.artist_name}</p>
-          </div>
+          <button
+            type="button"
+            onClick={() => setIsNowPlayingOpen(true)}
+            className="flex items-center gap-3 min-w-0 text-left group cursor-pointer"
+          >
+            <img
+              src={currentTrack.cover_url}
+              alt={currentTrack.title}
+              className="w-10 h-10 md:w-12 md:h-12 rounded-lg object-cover bg-white/[0.06] shrink-0 group-hover:brightness-90 transition"
+            />
+            <div className="min-w-0">
+              <p className="text-xs md:text-sm font-semibold truncate text-white group-hover:underline">
+                {currentTrack.title}
+              </p>
+              <p className="text-[11px] md:text-xs text-brand-muted truncate">{currentTrack.artist_name}</p>
+            </div>
+          </button>
           <button
             type="button"
             onClick={() => toggleLike(currentTrack)}
@@ -136,8 +179,18 @@ export function BottomPlayer() {
           </button>
         </div>
 
+        {/* Center: Controls + Scrubber */}
         <div className="flex flex-col items-center gap-1.5 md:flex-1 md:max-w-md shrink-0">
           <div className="flex items-center gap-2.5 md:gap-4">
+            <button
+              type="button"
+              onClick={toggleShuffle}
+              style={shuffle ? { color: 'rgb(var(--kepo-accent))' } : undefined}
+              className={`hidden md:inline-flex transition-colors ${shuffle ? '' : 'text-brand-muted hover:text-white'}`}
+              title="Shuffle"
+            >
+              <Shuffle className="w-4 h-4" />
+            </button>
             <button type="button" onClick={playPrev} className="hidden sm:inline-flex text-brand-muted hover:text-white transition-colors" aria-label="Previous">
               <SkipBack className="w-5 h-5" />
             </button>
@@ -150,8 +203,19 @@ export function BottomPlayer() {
             >
               {isPlaying ? <Pause className="w-4 h-4 fill-current" /> : <Play className="w-4 h-4 fill-current ml-0.5" />}
             </button>
-            <button type="button" onClick={playNext} className="text-brand-muted hover:text-white transition-colors p-1" aria-label="Next">
+            <button type="button" onClick={() => void playNext()} className="text-brand-muted hover:text-white transition-colors p-1" aria-label="Next">
               <SkipForward className="w-4 h-4 md:w-5 md:h-5" />
+            </button>
+            <button
+              type="button"
+              onClick={cycleRepeat}
+              style={repeatMode !== 'off' ? { color: 'rgb(var(--kepo-accent))' } : undefined}
+              className={`hidden md:inline-flex transition-colors ${
+                repeatMode !== 'off' ? '' : 'text-brand-muted hover:text-white'
+              }`}
+              title={`Repeat: ${repeatMode}`}
+            >
+              {repeatMode === 'one' ? <Repeat1 className="w-4 h-4" /> : <Repeat className="w-4 h-4" />}
             </button>
           </div>
           <div className="w-full hidden md:flex items-center gap-2 text-[11px] text-brand-muted font-mono tabular-nums">
@@ -170,6 +234,7 @@ export function BottomPlayer() {
           </div>
         </div>
 
+        {/* Right: Queue + Volume + Expand */}
         <div className="flex items-center justify-end gap-1 md:gap-2 w-auto md:w-1/3">
           <button
             type="button"
@@ -195,6 +260,15 @@ export function BottomPlayer() {
               className="w-24 h-1 cursor-pointer"
             />
           </div>
+          <button
+            type="button"
+            onClick={() => setIsNowPlayingOpen(true)}
+            className="hidden md:inline-flex p-2 rounded-full text-brand-muted hover:text-white transition-colors"
+            title="Now Playing & Lyrics"
+            aria-label="Expand player"
+          >
+            <Maximize2 className="w-4 h-4" />
+          </button>
         </div>
       </footer>
     </>

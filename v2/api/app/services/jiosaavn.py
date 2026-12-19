@@ -395,6 +395,22 @@ class JioSaavnClient:
             return []
         return _dedup_tracks([normalize_track(r, quality) for r in raw_list if isinstance(r, dict)])[:limit]
 
+    async def get_lyrics(self, song_id: str) -> dict[str, Any]:
+        if not song_id:
+            return {"lyrics": "", "lines": [], "has_lyrics": False}
+        data = await self._get_json("/lyrics", {"id": song_id}, ttl=86400)
+        raw = (data or {}).get("data")
+        lyrics_text = ""
+        if isinstance(raw, dict):
+            lyrics_text = str(raw.get("lyrics") or "")
+        if not lyrics_text:
+            return {"lyrics": "", "lines": [], "has_lyrics": False}
+        # Clean HTML <br> tags from JioSaavn lyrics
+        cleaned = re.sub(r"<br\s*/?>", "\n", lyrics_text, flags=re.IGNORECASE)
+        cleaned = html.unescape(re.sub(r"<[^>]+>", "", cleaned)).strip()
+        lines = [ln.strip() for ln in cleaned.splitlines()]
+        return {"lyrics": cleaned, "lines": lines, "has_lyrics": bool(cleaned)}
+
     async def search_artists(self, query: str, limit: int = 10) -> list[ArtistSummary]:
         data = await self._get_json("/search/artists", {"query": query, "limit": limit}, ttl=1800)
         raw_list = (data or {}).get("data", {}).get("results", []) if data else []
