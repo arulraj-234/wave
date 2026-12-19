@@ -118,7 +118,7 @@ async def main() -> None:
                 async with pool.acquire() as conn:
                     cached = await conn.fetchval(
                         "SELECT COUNT(*) FROM catalog_cache WHERE cache_key = $1",
-                        f"home_v2:{user_id}",
+                        f"home_v3:{user_id}:all",
                     )
                 assert cached == 1, "Expected home feed persisted in catalog_cache!"
                 print("9. Persistent Supabase catalog_cache -> OK")
@@ -128,7 +128,7 @@ async def main() -> None:
                 if user_id:
                     async with pool.acquire() as conn:
                         await conn.execute("DELETE FROM users WHERE id = $1::uuid", user_id)
-                        await conn.execute("DELETE FROM catalog_cache WHERE cache_key = $1", f"home_v2:{user_id}")
+                        await conn.execute("DELETE FROM catalog_cache WHERE cache_key LIKE $1", f"home_v3:{user_id}:%")
                     print("Cleanup: temporary smoke user removed")
 
     print("DB_SMOKE_TEST_PASSED")

@@ -10,22 +10,58 @@ from app.services.jiosaavn import _score_named_item, _score_track, saavn_client
 router = APIRouter(prefix="/catalog", tags=["catalog"])
 
 
-async def _load_user_tastes(user_id: str | None) -> tuple[list[str], list[str], str]:
+async def _load_user_tastes(
+    user_id: str | None,
+) -> tuple[list[str], list[str], list[str], list[dict[str, str]], str]:
     if not user_id:
-        return [], [], "high"
+        return [], [], [], [], "high"
     pool = get_pool()
     if not pool:
-        return [], [], "high"
+        return [], [], [], [], "high"
     async with pool.acquire() as conn:
         prefs = await conn.fetch(
             "SELECT pref_type, pref_value FROM user_preferences WHERE user_id = $1::uuid",
             user_id,
         )
         u = await conn.fetchrow("SELECT streaming_quality FROM users WHERE id = $1::uuid", user_id)
+        recent_streams = await conn.fetch(
+            """
+            SELECT external_id, title, artist_names, language
+            FROM streams
+            WHERE user_id = $1::uuid AND source = 'jiosaavn'
+            ORDER BY streamed_at DESC
+            LIMIT 12
+            """,
+            user_id,
+        )
+        followed = await conn.fetch(
+            "SELECT snapshot->>'name' AS name FROM followed_artists WHERE user_id = $1::uuid ORDER BY created_at DESC LIMIT 4",
+            user_id,
+        )
+
     genres = [r["pref_value"] for r in prefs if r["pref_type"] == "genre"]
+    languages = [r["pref_value"] for r in prefs if r["pref_type"] == "language"]
     artists = [r["pref_value"] for r in prefs if r["pref_type"] == "artist"]
+
+    # Enrich with live followed artists and recent streams
+    for f in followed:
+        name = (f["name"] or "").strip()
+        if name and name not in artists:
+            artists.insert(0, name)
+
+    seed_tracks: list[dict[str, str]] = []
+    for st in recent_streams:
+        lang = (st["language"] or "").strip()
+        if lang and lang.lower() not in [l.lower() for l in languages]:
+            languages.append(lang)
+        primary_artist = (st["artist_names"] or "").split(",")[0].strip()
+        if primary_artist and primary_artist not in artists:
+            artists.append(primary_artist)
+        if len(seed_tracks) < 2 and st["external_id"]:
+            seed_tracks.append({"id": st["external_id"], "title": st["title"] or "", "artist": primary_artist})
+
     quality = u["streaming_quality"] if u else "high"
-    return genres, artists, quality
+    return genres, artists, languages, seed_tracks, quality
 
 
 async def _load_originals(limit: int = 12) -> list[Track]:
@@ -66,16 +102,20 @@ async def _load_originals(limit: int = 12) -> list[Track]:
 
 
 @router.get("/home", response_model=HomeFeed)
-async def get_home(current_user: dict | None = Depends(get_optional_user)):
+async def get_home(
+    mood: str | None = Query(default=None, max_length=40),
+    current_user: dict | None = Depends(get_optional_user),
+):
     uid = current_user["sub"] if current_user else None
-    cache_key = f"home_v2:{uid or 'guest'}"
+    mood_key = (mood or "").strip().lower()
+    cache_key = f"home_v3:{uid or 'guest'}:{mood_key or 'all'}"
 
     # 1. Fast in-memory check (SWR)
     mem_entry = catalog_cache.get_entry(cache_key)
     if mem_entry is not None:
         feed, is_fresh = mem_entry
         if not is_fresh:
-            asyncio.create_task(_refresh_home_cache(uid, cache_key))
+            asyncio.create_task(_refresh_home_cache(uid, cache_key, mood_key or None))
         return feed
 
     # 2. Persistent Supabase cache check (survives deploys/restarts)
@@ -91,17 +131,17 @@ async def get_home(current_user: dict | None = Depends(get_optional_user)):
             feed = HomeFeed(**data)
             catalog_cache.set(cache_key, feed, ttl_seconds=1800 if row["is_fresh"] else 1)
             if not row["is_fresh"]:
-                asyncio.create_task(_refresh_home_cache(uid, cache_key))
+                asyncio.create_task(_refresh_home_cache(uid, cache_key, mood_key or None))
             return feed
 
     # 3. Cold build (parallel httpx + Kepo Originals)
-    return await _refresh_home_cache(uid, cache_key)
+    return await _refresh_home_cache(uid, cache_key, mood_key or None)
 
 
-async def _refresh_home_cache(uid: str | None, cache_key: str) -> HomeFeed:
-    genres, artists, quality = await _load_user_tastes(uid)
+async def _refresh_home_cache(uid: str | None, cache_key: str, mood: str | None = None) -> HomeFeed:
+    genres, artists, languages, seed_tracks, quality = await _load_user_tastes(uid)
     feed, originals = await asyncio.gather(
-        saavn_client.build_home_feed(genres, artists, quality),
+        saavn_client.build_home_feed(genres, artists, languages, seed_tracks, quality, mood=mood),
         _load_originals(12),
     )
     feed.originals = originals
@@ -131,9 +171,17 @@ async def search(
     q: str = Query(..., min_length=1, max_length=120),
     type: str = Query(default="all", pattern=r"^(all|tracks|artists|albums|playlists)$"),
     limit: int = Query(default=20, ge=1, le=50),
+    current_user: dict | None = Depends(get_optional_user),
 ):
+    uid = current_user["sub"] if current_user else None
+    preferred_langs: list[str] = []
+    if uid:
+        genres, artists, languages, _, _ = await _load_user_tastes(uid)
+        from app.services.jiosaavn import infer_languages
+        preferred_langs = infer_languages(languages, genres, artists)
+
     if type == "tracks":
-        return {"tracks": await saavn_client.search_tracks(q, limit)}
+        return {"tracks": await saavn_client.search_tracks(q, limit, preferred_langs=preferred_langs)}
     if type == "artists":
         return {"artists": await saavn_client.search_artists(q, limit)}
     if type == "albums":
@@ -141,8 +189,8 @@ async def search(
     if type == "playlists":
         return {"playlists": await saavn_client.search_playlists(q, limit)}
 
-    tracks, artists, albums, playlists = await asyncio.gather(
-        saavn_client.search_tracks(q, min(limit, 20)),
+    tracks, artists_res, albums, playlists = await asyncio.gather(
+        saavn_client.search_tracks(q, min(limit, 20), preferred_langs=preferred_langs),
         saavn_client.search_artists(q, 8),
         saavn_client.search_albums(q, 8),
         saavn_client.search_playlists(q, 8),
@@ -151,13 +199,13 @@ async def search(
     # Pick the best Spotify-style "Top Result" across artists, tracks, and albums
     top_result = None
     best_score = -1.0
-    if artists:
-        a_score = _score_named_item(artists[0].name, q, 20.0 if artists[0].is_verified else 5.0)
+    if artists_res:
+        a_score = _score_named_item(artists_res[0].name, q, 20.0 if artists_res[0].is_verified else 5.0)
         if a_score > best_score:
             best_score = a_score
-            top_result = {"kind": "artist", "item": artists[0]}
+            top_result = {"kind": "artist", "item": artists_res[0]}
     if tracks:
-        t_score = _score_track(tracks[0], q)
+        t_score = _score_track(tracks[0], q, preferred_langs=preferred_langs)
         if t_score > best_score:
             best_score = t_score
             top_result = {"kind": "track", "item": tracks[0]}
@@ -169,7 +217,7 @@ async def search(
     return {
         "top_result": top_result,
         "tracks": tracks,
-        "artists": artists,
+        "artists": artists_res,
         "albums": albums,
         "playlists": playlists,
     }

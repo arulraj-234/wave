@@ -186,12 +186,88 @@ def normalize_playlist(raw: dict[str, Any]) -> PlaylistSummary:
 
 NOISE_TERMS = ("8d audio", "slowed", "reverb", "karaoke", "ringtone", "sped up", "instrumental", "mashup")
 
+GENRE_LANG_HINTS = {
+    "pop": "english",
+    "rock": "english",
+    "hip-hop": "english",
+    "hip hop": "english",
+    "r&b": "english",
+    "edm": "english",
+    "indie": "english",
+    "lo-fi": "english",
+    "lofi": "english",
+    "bollywood": "hindi",
+    "punjabi": "punjabi",
+    "k-pop": "korean",
+    "kpop": "korean",
+    "j-pop": "japanese",
+    "jpop": "japanese",
+}
+
+ARTIST_LANG_HINTS = {
+    "billie eilish": "english",
+    "the weeknd": "english",
+    "taylor swift": "english",
+    "dua lipa": "english",
+    "kendrick lamar": "english",
+    "drake": "english",
+    "arctic monkeys": "english",
+    "arijit singh": "hindi",
+    "shreya ghoshal": "hindi",
+    "pritam": "hindi",
+    "anuv jain": "hindi",
+    "diljit dosanjh": "punjabi",
+    "ap dhillon": "punjabi",
+    "karan aujla": "punjabi",
+    "bts": "korean",
+    "blackpink": "korean",
+}
+
+
+def infer_languages(
+    explicit_langs: list[str],
+    genres: list[str],
+    artists: list[str],
+) -> list[str]:
+    out: list[str] = []
+    for lang in explicit_langs:
+        clean = lang.strip().lower()
+        if clean and clean not in out:
+            out.append(clean)
+    if out:
+        return out
+    for a in artists:
+        hint = ARTIST_LANG_HINTS.get(a.strip().lower())
+        if hint and hint not in out:
+            out.append(hint)
+    for g in genres:
+        hint = GENRE_LANG_HINTS.get(g.strip().lower())
+        if hint and hint not in out:
+            out.append(hint)
+    return out
+
+
+def _matches_language(item_lang: str, allowed_langs: list[str]) -> bool:
+    if not allowed_langs:
+        return True
+    clean = (item_lang or "").strip().lower()
+    if not clean:
+        return True
+    return any(lang in clean or clean in lang for lang in allowed_langs)
+
+
+def _filter_by_language(items: list[Any], allowed_langs: list[str], min_keep: int = 4) -> list[Any]:
+    if not allowed_langs or not items:
+        return items
+    matched = [item for item in items if _matches_language(getattr(item, "language", ""), allowed_langs)]
+    return matched if len(matched) >= min_keep else (matched + [i for i in items if i not in matched])
+
 
 def _clean_text(s: str) -> str:
     return re.sub(r"[^a-z0-9\s]", " ", s.lower()).strip()
 
 
-def _score_track(track: Track, query: str) -> float:
+def _score_track(track: Track, query: str, preferred_langs: list[str] | None = None) -> float:
     q = _clean_text(query)
     title = _clean_text(track.title)
     artist = _clean_text(track.artist_name)
@@ -212,6 +288,10 @@ def _score_track(track: Track, query: str) -> float:
     # Popularity boost (0..28)
     if track.play_count > 0:
         score += min(28.0, math.log10(track.play_count + 1) * 4.0)
+
+    # Subtle language affinity boost in search
+    if preferred_langs and track.language and _matches_language(track.language, preferred_langs):
+        score += 22.0
 
     # Demote noisy edits unless user explicitly searched for them
     raw_lower = track.title.lower()
@@ -290,15 +370,30 @@ class JioSaavnClient:
             print(f"[JioSaavn] GET {path} failed: {exc}")
         return None
 
-    async def search_tracks(self, query: str, limit: int = 20, quality: str = "high") -> list[Track]:
+    async def search_tracks(
+        self,
+        query: str,
+        limit: int = 20,
+        quality: str = "high",
+        preferred_langs: list[str] | None = None,
+    ) -> list[Track]:
         fetch_limit = min(40, max(limit * 2, 20))
         data = await self._get_json("/search/songs", {"query": query, "limit": fetch_limit}, ttl=900)
         raw_list = (data or {}).get("data", {}).get("results", []) if data else []
         if not isinstance(raw_list, list):
             return []
         tracks = _dedup_tracks([normalize_track(r, quality) for r in raw_list if isinstance(r, dict)])
-        tracks.sort(key=lambda t: _score_track(t, query), reverse=True)
+        tracks.sort(key=lambda t: _score_track(t, query, preferred_langs), reverse=True)
         return tracks[:limit]
+
+    async def get_song_suggestions(self, song_id: str, limit: int = 15, quality: str = "high") -> list[Track]:
+        if not song_id:
+            return []
+        data = await self._get_json(f"/songs/{song_id}/suggestions", {"limit": limit}, ttl=1800)
+        raw_list = (data or {}).get("data", []) if data else []
+        if not isinstance(raw_list, list):
+            return []
+        return _dedup_tracks([normalize_track(r, quality) for r in raw_list if isinstance(r, dict)])[:limit]
 
     async def search_artists(self, query: str, limit: int = 10) -> list[ArtistSummary]:
         data = await self._get_json("/search/artists", {"query": query, "limit": limit}, ttl=1800)
@@ -387,29 +482,79 @@ class JioSaavnClient:
         self,
         genres: list[str],
         artists: list[str],
+        languages: list[str] | None = None,
+        seed_tracks: list[dict[str, str]] | None = None,
         quality: str = "high",
+        mood: str | None = None,
     ) -> HomeFeed:
         year = datetime.datetime.now(datetime.timezone.utc).year
+        effective_langs = infer_languages(languages or [], genres, artists)
+        primary_lang = effective_langs[0] if effective_langs else ""
+        lang_prefix = f"{primary_lang} " if primary_lang else ""
 
-        playlist_queries = [f"{g} hits" for g in genres[:2]] + [f"Top Hits {year}", "Trending Now", "Chill Vibes"]
-        trending_query = f"{genres[0]} trending {year}" if genres else f"trending songs {year}"
-        release_query = f"{genres[0]} albums" if genres else "latest albums"
-        artist_queries = artists[:4] if artists else ["Arijit Singh", "The Weeknd", "Taylor Swift", "Diljit Dosanjh"]
+        if mood:
+            mood_q = f"{lang_prefix}{mood}".strip()
+            pl_tasks = [self.search_playlists(mood_q, limit=8)]
+            default_artists = ["Billie Eilish", "The Weeknd", "Taylor Swift", "Dua Lipa"] if primary_lang == "english" else ["Arijit Singh", "The Weeknd", "Taylor Swift", "Diljit Dosanjh"]
+            ar_tasks = [self.search_artists(name, limit=1) for name in (artists[:4] or default_artists)]
+            tr_task = self.search_tracks(f"{mood_q} hits", limit=25, quality=quality, preferred_langs=effective_langs)
+            al_task = self.search_albums(f"{lang_prefix}latest albums".strip(), limit=10)
+            mix_specs: list[tuple[str, str, Any]] = [
+                (f"mood_{mood}", f"{mood.title()} Mix", self.search_tracks(f"{mood_q} songs", limit=15, quality=quality, preferred_langs=effective_langs))
+            ]
+        else:
+            playlist_queries = [f"{lang_prefix}{g} hits".strip() for g in genres[:2]] + [
+                f"{lang_prefix}Top Hits {year}".strip(),
+                f"{lang_prefix}Trending Now".strip(),
+            ]
+            trending_query = (
+                f"{lang_prefix}{genres[0]} trending {year}".strip()
+                if genres
+                else f"{lang_prefix}trending songs {year}".strip()
+            )
+            release_query = (
+                f"{lang_prefix}{genres[0]} albums".strip()
+                if genres
+                else f"{lang_prefix}latest albums".strip()
+            )
+            default_artists = ["Billie Eilish", "The Weeknd", "Taylor Swift", "Dua Lipa"] if primary_lang == "english" else ["Arijit Singh", "The Weeknd", "Taylor Swift", "Diljit Dosanjh"]
+            artist_queries = artists[:4] if artists else default_artists
 
-        # Fan out cleanly in parallel (far smaller and faster than v1)
-        pl_tasks = [self.search_playlists(q, limit=6) for q in playlist_queries[:3]]
-        ar_tasks = [self.search_artists(name, limit=1) for name in artist_queries]
-        tr_task = self.search_tracks(trending_query, limit=25, quality=quality)
-        al_task = self.search_albums(release_query, limit=10)
-        mix_genres = genres[:2] if genres else ["Pop", "Bollywood"]
-        mix_tasks = [self.search_tracks(f"{g} top hits", limit=15, quality=quality) for g in mix_genres]
+            pl_tasks = [self.search_playlists(q, limit=6) for q in playlist_queries[:3]]
+            ar_tasks = [self.search_artists(name, limit=1) for name in artist_queries]
+            tr_task = self.search_tracks(trending_query, limit=25, quality=quality, preferred_langs=effective_langs)
+            al_task = self.search_albums(release_query, limit=10)
+
+            mix_specs = []
+            if seed_tracks:
+                seed = seed_tracks[0]
+                label = seed.get("artist") or seed.get("title") or "Your Recent Play"
+                mix_specs.append(
+                    (
+                        f"radio_{seed['id']}",
+                        f"Because you listened to {label}",
+                        self.get_song_suggestions(seed["id"], limit=15, quality=quality),
+                    )
+                )
+
+            mix_genres = genres[:2] if genres else (["Pop", "Indie"] if primary_lang == "english" else ["Pop", "Bollywood"])
+            for g in mix_genres:
+                g_lang = GENRE_LANG_HINTS.get(g.strip().lower())
+                q_prefix = f"{g_lang} " if g_lang else lang_prefix
+                mix_specs.append(
+                    (
+                        f"genre_{g.lower()}",
+                        f"Because you like {g.title()}",
+                        self.search_tracks(f"{q_prefix}{g} top hits".strip(), limit=15, quality=quality, preferred_langs=effective_langs),
+                    )
+                )
 
         results = await asyncio.gather(
             *pl_tasks,
             *ar_tasks,
             tr_task,
             al_task,
-            *mix_tasks,
+            *[spec[2] for spec in mix_specs],
             return_exceptions=True,
         )
 
@@ -432,21 +577,22 @@ class JioSaavnClient:
                     seen_artists.add(a.id)
                     featured_artists.append(a)
 
-        trending_tracks = results[idx] if isinstance(results[idx], list) else []
+        raw_trending = results[idx] if isinstance(results[idx], list) else []
         idx += 1
-        new_releases = results[idx] if isinstance(results[idx], list) else []
+        raw_albums = results[idx] if isinstance(results[idx], list) else []
         idx += 1
 
+        trending_tracks = _filter_by_language(raw_trending, effective_langs, min_keep=8)
+        new_releases = _filter_by_language(raw_albums, effective_langs, min_keep=4)
+
         mixes: list[HomeMix] = []
-        for g in mix_genres:
+        for key, title, _ in mix_specs:
             res = results[idx]
             idx += 1
             if isinstance(res, list) and res:
-                mixes.append(HomeMix(key=f"genre_{g.lower()}", title=f"Because you like {g.title()}", type="genre", tracks=res[:12]))
+                filtered = _filter_by_language(res, effective_langs, min_keep=5) if key.startswith("genre_") else res
+                mixes.append(HomeMix(key=key, title=title, type="artist" if key.startswith("radio_") else "genre", tracks=filtered[:12]))
 
-        # Smart playlist filtering:
-        # Strictly drop broken 0-song stubs on Home discovery; prefer >=5 track playlists first
-        # (so real 1-2 song EPs/playlists still survive if needed and remain in search/library).
         dedup_playlists: list[PlaylistSummary] = []
         seen_pl: set[str] = set()
         for pl in raw_playlists:
@@ -454,6 +600,7 @@ class JioSaavnClient:
                 continue
             seen_pl.add(pl.id)
             dedup_playlists.append(pl)
+        dedup_playlists = _filter_by_language(dedup_playlists, effective_langs, min_keep=4)
         dedup_playlists.sort(key=lambda p: (0 if p.song_count >= 5 else 1, -p.song_count))
 
         return HomeFeed(

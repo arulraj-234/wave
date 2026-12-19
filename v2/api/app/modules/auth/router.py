@@ -4,6 +4,7 @@ import httpx
 from fastapi import APIRouter, Depends, HTTPException, status
 from pydantic import BaseModel, Field
 from app.core.config import get_settings
+from app.core.cache import catalog_cache
 from app.core.db import get_pool
 from app.core.security import create_access_token, get_current_user, hash_password, verify_password
 
@@ -291,4 +292,6 @@ async def complete_onboarding(body: OnboardingBody, current_user: dict = Depends
                 "UPDATE users SET onboarding_completed = TRUE, updated_at = now() WHERE id = $1::uuid",
                 uid,
             )
+            await conn.execute("DELETE FROM catalog_cache WHERE cache_key LIKE $1", f"home_v3:{uid}:%")
+    catalog_cache.delete(f"home_v3:{uid}:all")
     return {"success": True}

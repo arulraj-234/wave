@@ -1,49 +1,247 @@
 import { useQuery } from '@tanstack/react-query';
+import { Play } from 'lucide-react';
+import { useMemo, useState } from 'react';
 import { useNavigate } from 'react-router-dom';
-import { apiRequest } from '../../shared/api';
+import { apiRequest, getToken } from '../../shared/api';
 import { MediaCard } from '../../shared/components/MediaCard';
 import { EmptyState, ErrorState, ShelfSkeleton } from '../../shared/components/StateViews';
 import { TrackRow } from '../../shared/components/TrackRow';
-import type { HomeFeed } from '../../shared/types';
+import type { ArtistSummary, HomeFeed, Track, User } from '../../shared/types';
 import { usePlayer } from '../player/PlayerContext';
+
+const MOODS = [
+  { id: '', label: 'All' },
+  { id: 'chill', label: 'Chill' },
+  { id: 'workout', label: 'Workout' },
+  { id: 'late night', label: 'Late Night' },
+  { id: 'focus', label: 'Focus' },
+  { id: 'party', label: 'Party' },
+  { id: 'acoustic', label: 'Acoustic' },
+];
+
+function getGreeting(): string {
+  const hour = new Date().getHours();
+  if (hour < 12) return 'Good morning';
+  if (hour < 17) return 'Good afternoon';
+  return 'Good evening';
+}
+
+function getStoredFirstName(): string {
+  try {
+    const raw = localStorage.getItem('kepo_user');
+    if (!raw) return '';
+    const u = JSON.parse(raw) as Partial<User>;
+    return u.first_name?.trim() || u.username?.trim() || '';
+  } catch {
+    return '';
+  }
+}
 
 export function HomePage() {
   const navigate = useNavigate();
   const { currentTrack, isPlaying, likedIds, playTrack, toggleLike } = usePlayer();
+  const [mood, setMood] = useState('');
+  const loggedIn = Boolean(getToken());
+  const firstName = getStoredFirstName();
 
   const { data, isLoading, isError, refetch } = useQuery({
-    queryKey: ['home'],
-    queryFn: () => apiRequest<HomeFeed>('/v2/catalog/home'),
+    queryKey: ['home', mood],
+    queryFn: () =>
+      apiRequest<HomeFeed>(mood ? `/v2/catalog/home?mood=${encodeURIComponent(mood)}` : '/v2/catalog/home'),
   });
+
+  const recentQuery = useQuery({
+    queryKey: ['playback', 'recent'],
+    queryFn: () => apiRequest<{ tracks: Track[] }>('/v2/playback/recent'),
+    enabled: loggedIn,
+  });
+
+  const followingQuery = useQuery({
+    queryKey: ['library', 'following'],
+    queryFn: () => apiRequest<{ artists: ArtistSummary[] }>('/v2/library/following'),
+    enabled: loggedIn,
+  });
+
+  const recentTracks = recentQuery.data?.tracks ?? [];
+
+  // Merge followed artists + featured discovery artists without duplicates
+  const artistsShelf = useMemo(() => {
+    const merged: ArtistSummary[] = [];
+    const seen = new Set<string>();
+    for (const a of [...(followingQuery.data?.artists ?? []), ...(data?.featured_artists ?? [])]) {
+      if (!a.id || seen.has(a.id)) continue;
+      seen.add(a.id);
+      merged.push(a);
+    }
+    return merged.slice(0, 12);
+  }, [followingQuery.data?.artists, data?.featured_artists]);
+
+  // 2x3 "Jump Back In" quick-pick items (recent tracks first, fallback to trending + playlists)
+  const quickPicks = useMemo(() => {
+    const items: { key: string; title: string; image: string; onClick: () => void }[] = [];
+    const seen = new Set<string>();
+
+    for (const t of recentTracks) {
+      if (items.length >= 6) break;
+      const k = `track:${t.id}`;
+      if (seen.has(k)) continue;
+      seen.add(k);
+      items.push({
+        key: k,
+        title: t.title,
+        image: t.cover_url,
+        onClick: () => playTrack(t, recentTracks),
+      });
+    }
+
+    if (items.length < 6 && data) {
+      for (const pl of data.featured_playlists) {
+        if (items.length >= 6) break;
+        const k = `pl:${pl.id}`;
+        if (seen.has(k)) continue;
+        seen.add(k);
+        items.push({
+          key: k,
+          title: pl.title,
+          image: pl.cover_url,
+          onClick: () => navigate(`/playlist/${pl.id}`),
+        });
+      }
+      for (const t of data.trending_tracks) {
+        if (items.length >= 6) break;
+        const k = `track:${t.id}`;
+        if (seen.has(k)) continue;
+        seen.add(k);
+        items.push({
+          key: k,
+          title: t.title,
+          image: t.cover_url,
+          onClick: () => playTrack(t, data.trending_tracks),
+        });
+      }
+    }
+    return items;
+  }, [recentTracks, data, navigate, playTrack]);
 
   if (isError) {
     return (
       <div className="space-y-6">
-        <h1 className="text-2xl md:text-3xl font-black tracking-tight">Discover</h1>
+        <h1 className="text-2xl md:text-3xl font-black tracking-tight">{getGreeting()}</h1>
         <ErrorState message="Couldn't load your home feed." onRetry={() => refetch()} />
       </div>
     );
   }
 
   return (
-    <div className="space-y-10 pb-28">
-      <header className="flex items-end justify-between">
-        <div>
-          <h1 className="text-2xl md:text-3xl font-black tracking-tight">Discover</h1>
-          <p className="text-xs md:text-sm text-brand-muted mt-1">
-            Curated from JioSaavn with Kepo Originals alongside.
-          </p>
+    <div className="space-y-9 pb-8">
+      {/* Greeting + Mood Filter Pills */}
+      <header className="space-y-4">
+        <div className="flex items-end justify-between gap-4">
+          <h1 className="text-2xl md:text-3xl font-black tracking-tight">
+            {getGreeting()}
+            {firstName ? `, ${firstName}` : ''}
+          </h1>
+        </div>
+
+        <div className="flex items-center gap-2 overflow-x-auto no-scrollbar">
+          {MOODS.map((m) => {
+            const active = mood === m.id;
+            return (
+              <button
+                key={m.id || 'all'}
+                type="button"
+                onClick={() => setMood(m.id)}
+                style={
+                  active
+                    ? { backgroundColor: 'rgb(var(--kepo-accent))', color: '#0a0a0a' }
+                    : undefined
+                }
+                className={`px-3.5 py-1.5 rounded-full text-xs font-semibold shrink-0 transition-colors cursor-pointer ${
+                  active ? '' : 'bg-white/[0.06] text-brand-primary hover:bg-white/[0.12]'
+                }`}
+              >
+                {m.label}
+              </button>
+            );
+          })}
         </div>
       </header>
 
-      {/* Featured Artists — always populated even before the user follows anyone */}
+      {/* Jump Back In (2x3 Quick-Pick Grid) */}
+      {quickPicks.length > 0 && !mood && (
+        <section className="grid grid-cols-2 lg:grid-cols-3 gap-2.5">
+          {quickPicks.map((item) => (
+            <button
+              key={item.key}
+              type="button"
+              onClick={item.onClick}
+              className="group flex items-center gap-3 pr-3 rounded-xl bg-white/[0.05] hover:bg-white/[0.1] border border-white/[0.05] overflow-hidden text-left transition-colors cursor-pointer"
+            >
+              <img
+                src={item.image}
+                alt={item.title}
+                loading="lazy"
+                decoding="async"
+                className="w-14 h-14 object-cover bg-white/[0.06] shrink-0"
+              />
+              <span className="text-xs md:text-sm font-semibold truncate flex-1 text-white">
+                {item.title}
+              </span>
+              <span
+                style={{ backgroundColor: 'rgb(var(--kepo-accent))' }}
+                className="hidden sm:flex w-8 h-8 rounded-full text-black items-center justify-center opacity-0 group-hover:opacity-100 transition-opacity shrink-0 shadow-md"
+              >
+                <Play className="w-3.5 h-3.5 fill-current ml-0.5" />
+              </span>
+            </button>
+          ))}
+        </section>
+      )}
+
+      {/* Recently Played */}
+      {recentTracks.length > 0 && !mood && (
+        <section className="space-y-3">
+          <h2 className="text-lg font-bold tracking-tight">Recently Played</h2>
+          <div className="flex gap-3 overflow-x-auto no-scrollbar pb-1">
+            {recentTracks.slice(0, 12).map((track) => (
+              <MediaCard
+                key={`recent:${track.source}:${track.id}`}
+                title={track.title}
+                subtitle={track.artist_name}
+                image={track.cover_url}
+                onClick={() => playTrack(track, recentTracks)}
+              />
+            ))}
+          </div>
+        </section>
+      )}
+
+      {/* Personalized Mixes (Radio & Language-Scoped Genre Mixes) */}
+      {data?.mixes.map((mix) => (
+        <section key={mix.key} className="space-y-3">
+          <h2 className="text-lg font-bold tracking-tight">{mix.title}</h2>
+          <div className="flex gap-3 overflow-x-auto no-scrollbar pb-1">
+            {mix.tracks.map((track) => (
+              <MediaCard
+                key={`${mix.key}:${track.id}`}
+                title={track.title}
+                subtitle={track.artist_name}
+                image={track.cover_url}
+                onClick={() => playTrack(track, mix.tracks)}
+              />
+            ))}
+          </div>
+        </section>
+      ))}
+
+      {/* Artists */}
       <section className="space-y-3">
         <h2 className="text-lg font-bold tracking-tight">Artists</h2>
         {isLoading ? (
           <ShelfSkeleton round />
-        ) : data?.featured_artists.length ? (
+        ) : artistsShelf.length ? (
           <div className="flex gap-3 overflow-x-auto no-scrollbar pb-1">
-            {data.featured_artists.map((artist) => (
+            {artistsShelf.map((artist) => (
               <MediaCard
                 key={artist.id}
                 title={artist.name}
@@ -59,9 +257,11 @@ export function HomePage() {
         )}
       </section>
 
-      {/* Featured Playlists — 0-song stubs stripped on backend, >=5 ranked first */}
+      {/* Featured Playlists */}
       <section className="space-y-3">
-        <h2 className="text-lg font-bold tracking-tight">Featured Playlists</h2>
+        <h2 className="text-lg font-bold tracking-tight">
+          {mood ? `${mood.charAt(0).toUpperCase() + mood.slice(1)} Playlists` : 'Featured Playlists'}
+        </h2>
         {isLoading ? (
           <ShelfSkeleton />
         ) : data?.featured_playlists.length ? (
@@ -132,26 +332,8 @@ export function HomePage() {
         </section>
       )}
 
-      {/* Personalized Mixes */}
-      {data?.mixes.map((mix) => (
-        <section key={mix.key} className="space-y-3">
-          <h2 className="text-lg font-bold tracking-tight">{mix.title}</h2>
-          <div className="flex gap-3 overflow-x-auto no-scrollbar pb-1">
-            {mix.tracks.map((track) => (
-              <MediaCard
-                key={track.id}
-                title={track.title}
-                subtitle={track.artist_name}
-                image={track.cover_url}
-                onClick={() => playTrack(track, mix.tracks)}
-              />
-            ))}
-          </div>
-        </section>
-      ))}
-
       {/* Kepo Originals — local artist uploads shown only when non-empty */}
-      {Boolean(data?.originals.length) && (
+      {Boolean(data?.originals.length) && !mood && (
         <section className="space-y-3">
           <h2 className="text-lg font-bold tracking-tight">Kepo Originals</h2>
           <div className="flex gap-3 overflow-x-auto no-scrollbar pb-1">
