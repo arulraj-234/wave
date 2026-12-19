@@ -143,7 +143,7 @@ export function NowPlayingModal() {
             style={{
               boxShadow: '0 25px 60px -15px rgba(var(--kepo-accent), 0.28)',
             }}
-            className="w-64 h-64 sm:w-80 sm:h-80 rounded-3xl overflow-hidden bg-white/[0.05] border border-white/[0.08]"
+            className="border-beam w-64 h-64 sm:w-80 sm:h-80 rounded-3xl overflow-hidden bg-white/[0.05] border border-white/[0.08]"
           >
             <img src={currentTrack.cover_url} alt={currentTrack.title} className="w-full h-full object-cover" />
           </div>
@@ -308,7 +308,7 @@ export function NowPlayingModal() {
               lyricsQuery.isLoading ? (
                 <p className="text-sm text-brand-muted">Loading lyrics...</p>
               ) : lyricsQuery.data?.has_lyrics ? (
-                <div className="space-y-2.5 text-base md:text-lg font-medium leading-relaxed text-white/90">
+                <div className="space-y-2.5 text-base md:text-lg font-medium leading-relaxed text-white/90 animate-blur-fade">
                   {lyricsQuery.data.lines.map((line, i) => (
                     <p key={i} className={line ? '' : 'h-3'}>
                       {line}

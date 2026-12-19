@@ -4,6 +4,7 @@ import { useEffect, useState } from 'react';
 import { useNavigate } from 'react-router-dom';
 import { apiRequest } from '../../shared/api';
 import { MediaCard } from '../../shared/components/MediaCard';
+import { SpotlightCard } from '../../shared/components/Effects';
 import { EmptyState, ErrorState } from '../../shared/components/StateViews';
 import { TrackRow } from '../../shared/components/TrackRow';
 import type { SearchResults } from '../../shared/types';
@@ -196,9 +197,8 @@ export function SearchPage() {
             <h2 className="text-lg font-bold tracking-tight">Browse Vibes &amp; Genres</h2>
             <div className="grid grid-cols-2 sm:grid-cols-4 gap-3">
               {BROWSE_CATEGORIES.map((cat) => (
-                <button
+                <SpotlightCard
                   key={cat.label}
-                  type="button"
                   onClick={() => {
                     setTab('all');
                     setInput(cat.query);
@@ -206,9 +206,9 @@ export function SearchPage() {
                   style={{ backgroundColor: cat.tint, borderColor: cat.border }}
                   className="h-24 rounded-2xl border p-4 text-left flex flex-col justify-between hover:scale-[1.01] transition-transform cursor-pointer"
                 >
-                  <span className="font-bold text-sm md:text-base text-white">{cat.label}</span>
-                  <span className="font-mono text-[10px] uppercase tracking-wider text-white/60">Explore</span>
-                </button>
+                  <span className="relative z-10 font-bold text-sm md:text-base text-white">{cat.label}</span>
+                  <span className="relative z-10 font-mono text-[10px] uppercase tracking-wider text-white/60">Explore</span>
+                </SpotlightCard>
               ))}
             </div>
           </section>
@@ -235,7 +235,7 @@ export function SearchPage() {
                       else if (topResult.kind === 'album') navigate(`/album/${topResult.item.id}`);
                       else playTrack(topResult.item, tracks);
                     }}
-                    className="group relative p-5 rounded-2xl bg-brand-surface/90 hover:bg-white/[0.06] border border-white/[0.07] cursor-pointer transition-colors space-y-4"
+                    className="border-beam group relative p-5 rounded-2xl bg-brand-surface/90 hover:bg-white/[0.06] border border-white/[0.07] cursor-pointer transition-colors space-y-4 animate-blur-fade"
                   >
                     <img
                       src={topResult.kind === 'artist' ? topResult.item.image : topResult.item.cover_url}

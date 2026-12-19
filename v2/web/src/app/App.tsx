@@ -90,30 +90,48 @@ function ShellLayout({ children }: { children: React.ReactNode }) {
 
       <BottomPlayer />
 
-      {/* Mobile Bottom Nav */}
-      <nav className="md:hidden fixed bottom-0 inset-x-0 z-30 h-16 bg-brand-dark/95 backdrop-blur-xl border-t border-white/[0.08] flex items-center justify-around px-2">
+      {/* Mobile Floating Dock Nav */}
+      <nav className="md:hidden fixed bottom-2.5 left-4 right-4 z-30 h-14 rounded-full bg-brand-surface/90 backdrop-blur-xl border border-white/[0.1] shadow-2xl flex items-center justify-around px-3">
         <NavLink to="/" end className={mobileNavClass}>
           {({ isActive }) => (
-            <>
-              <Home className="w-5 h-5" style={isActive ? { color: 'rgb(var(--kepo-accent))' } : undefined} />
-              <span>Discover</span>
-            </>
+            <span className="flex flex-col items-center gap-0.5">
+              <Home
+                className={`w-5 h-5 transition-transform ${isActive ? 'scale-110' : ''}`}
+                style={isActive ? { color: 'rgb(var(--kepo-accent))' } : undefined}
+              />
+              <span className="text-[10px]">Discover</span>
+              {isActive && (
+                <span className="w-1 h-1 rounded-full" style={{ backgroundColor: 'rgb(var(--kepo-accent))' }} />
+              )}
+            </span>
           )}
         </NavLink>
         <NavLink to="/search" className={mobileNavClass}>
           {({ isActive }) => (
-            <>
-              <Search className="w-5 h-5" style={isActive ? { color: 'rgb(var(--kepo-accent))' } : undefined} />
-              <span>Search</span>
-            </>
+            <span className="flex flex-col items-center gap-0.5">
+              <Search
+                className={`w-5 h-5 transition-transform ${isActive ? 'scale-110' : ''}`}
+                style={isActive ? { color: 'rgb(var(--kepo-accent))' } : undefined}
+              />
+              <span className="text-[10px]">Search</span>
+              {isActive && (
+                <span className="w-1 h-1 rounded-full" style={{ backgroundColor: 'rgb(var(--kepo-accent))' }} />
+              )}
+            </span>
           )}
         </NavLink>
         <NavLink to="/library" className={mobileNavClass}>
           {({ isActive }) => (
-            <>
-              <Library className="w-5 h-5" style={isActive ? { color: 'rgb(var(--kepo-accent))' } : undefined} />
-              <span>Library</span>
-            </>
+            <span className="flex flex-col items-center gap-0.5">
+              <Library
+                className={`w-5 h-5 transition-transform ${isActive ? 'scale-110' : ''}`}
+                style={isActive ? { color: 'rgb(var(--kepo-accent))' } : undefined}
+              />
+              <span className="text-[10px]">Library</span>
+              {isActive && (
+                <span className="w-1 h-1 rounded-full" style={{ backgroundColor: 'rgb(var(--kepo-accent))' }} />
+              )}
+            </span>
           )}
         </NavLink>
       </nav>

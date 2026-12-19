@@ -138,7 +138,7 @@ export function BottomPlayer() {
           borderColor: 'rgba(var(--kepo-accent), 0.22)',
           boxShadow: '0 10px 35px -10px rgba(var(--kepo-accent), 0.18)',
         }}
-        className="fixed bottom-[4.25rem] left-2 right-2 md:bottom-0 md:left-0 md:right-0 z-40 h-16 md:h-20 rounded-2xl md:rounded-none bg-brand-surface/95 md:bg-brand-dark/95 backdrop-blur-xl border md:border-0 md:border-t px-3 md:px-6 flex items-center justify-between gap-3 md:gap-4 overflow-hidden transition-[border-color,box-shadow] duration-500"
+        className="fixed bottom-[4.65rem] left-2 right-2 md:bottom-0 md:left-0 md:right-0 z-40 h-16 md:h-20 rounded-2xl md:rounded-none bg-brand-surface/95 md:bg-brand-dark/95 backdrop-blur-xl border md:border-0 md:border-t px-3 md:px-6 flex items-center justify-between gap-3 md:gap-4 overflow-hidden transition-[border-color,box-shadow] duration-500"
       >
         {/* Mobile bottom hairline progress indicator */}
         <div className="md:hidden absolute bottom-0 inset-x-0 h-[2px] bg-white/[0.08]">

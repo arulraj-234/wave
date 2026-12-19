@@ -4,6 +4,7 @@ import { useMemo, useState } from 'react';
 import { useNavigate } from 'react-router-dom';
 import { apiRequest, getToken } from '../../shared/api';
 import { MediaCard } from '../../shared/components/MediaCard';
+import { SpotlightCard } from '../../shared/components/Effects';
 import { EmptyState, ErrorState, ShelfSkeleton } from '../../shared/components/StateViews';
 import { TrackRow } from '../../shared/components/TrackRow';
 import type { ArtistSummary, HomeFeed, Track, User } from '../../shared/types';
@@ -135,7 +136,7 @@ export function HomePage() {
   return (
     <div className="space-y-9 pb-8">
       {/* Greeting + Mood Filter Pills */}
-      <header className="space-y-4">
+      <header className="space-y-4 animate-blur-fade">
         <div className="flex items-end justify-between gap-4">
           <h1 className="text-2xl md:text-3xl font-black tracking-tight">
             {getGreeting()}
@@ -171,11 +172,10 @@ export function HomePage() {
       {quickPicks.length > 0 && !mood && (
         <section className="grid grid-cols-2 lg:grid-cols-3 gap-2.5">
           {quickPicks.map((item) => (
-            <button
+            <SpotlightCard
               key={item.key}
-              type="button"
               onClick={item.onClick}
-              className="group flex items-center gap-3 pr-3 rounded-xl bg-white/[0.05] hover:bg-white/[0.1] border border-white/[0.05] overflow-hidden text-left transition-colors cursor-pointer"
+              className="group flex items-center gap-3 pr-3 rounded-xl bg-white/[0.05] hover:bg-white/[0.09] border border-white/[0.06] text-left transition-colors cursor-pointer"
             >
               <img
                 src={item.image}
@@ -184,16 +184,16 @@ export function HomePage() {
                 decoding="async"
                 className="w-14 h-14 object-cover bg-white/[0.06] shrink-0"
               />
-              <span className="text-xs md:text-sm font-semibold truncate flex-1 text-white">
+              <span className="relative z-10 text-xs md:text-sm font-semibold truncate flex-1 text-white">
                 {item.title}
               </span>
               <span
                 style={{ backgroundColor: 'rgb(var(--kepo-accent))' }}
-                className="hidden sm:flex w-8 h-8 rounded-full text-black items-center justify-center opacity-0 group-hover:opacity-100 transition-opacity shrink-0 shadow-md"
+                className="relative z-10 hidden sm:flex w-8 h-8 rounded-full text-black items-center justify-center opacity-0 group-hover:opacity-100 transition-opacity shrink-0 shadow-md"
               >
                 <Play className="w-3.5 h-3.5 fill-current ml-0.5" />
               </span>
-            </button>
+            </SpotlightCard>
           ))}
         </section>
       )}

@@ -42,6 +42,69 @@
   transition: background 600ms ease;
 }
 
+/* Aceternity/Magic UI inspired subtle dot matrix with radial edge fade */
+.dot-grid-bg {
+  background-image: radial-gradient(rgba(255, 255, 255, 0.11) 1px, transparent 1px);
+  background-size: 20px 20px;
+  mask-image: radial-gradient(ellipse 75% 70% at 50% 45%, #000 35%, transparent 100%);
+  -webkit-mask-image: radial-gradient(ellipse 75% 70% at 50% 45%, #000 35%, transparent 100%);
+}
+
+/* Magic UI inspired pure-CSS Border Beam */
+@property --beam-angle {
+  syntax: "<angle>";
+  initial-value: 0deg;
+  inherits: false;
+}
+
+@keyframes beam-spin {
+  to {
+    --beam-angle: 360deg;
+  }
+}
+
+.border-beam {
+  position: relative;
+}
+
+.border-beam::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+  border-radius: inherit;
+  padding: 1px;
+  background: conic-gradient(
+    from var(--beam-angle),
+    transparent 72%,
+    rgba(var(--kepo-accent), 0.75) 88%,
+    rgba(255, 255, 255, 0.65) 95%,
+    transparent 100%
+  );
+  -webkit-mask: linear-gradient(#000 0 0) content-box, linear-gradient(#000 0 0);
+  -webkit-mask-composite: xor;
+  mask-composite: exclude;
+  pointer-events: none;
+  animation: beam-spin 6s linear infinite;
+}
+
+/* Magic UI inspired Blur Fade entrance */
+@keyframes blurFade {
+  from {
+    opacity: 0;
+    filter: blur(4px);
+    transform: translateY(6px);
+  }
+  to {
+    opacity: 1;
+    filter: blur(0);
+    transform: translateY(0);
+  }
+}
+
+.animate-blur-fade {
+  animation: blurFade 0.35s cubic-bezier(0.16, 1, 0.3, 1) both;
+}
+
 .no-scrollbar::-webkit-scrollbar {
   display: none;
 }
@@ -58,4 +121,12 @@
 .eq-bar {
   transform-origin: bottom;
   animation: eq-bounce 0.85s ease-in-out infinite;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .border-beam::after,
+  .animate-blur-fade,
+  .eq-bar {
+    animation: none !important;
+  }
 }

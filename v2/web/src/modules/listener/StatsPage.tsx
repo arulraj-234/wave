@@ -2,6 +2,7 @@ import { useQuery } from '@tanstack/react-query';
 import { ArrowLeft } from 'lucide-react';
 import { useNavigate } from 'react-router-dom';
 import { apiRequest, getToken } from '../../shared/api';
+import { NumberTicker } from '../../shared/components/Effects';
 import { EmptyState, ErrorState } from '../../shared/components/StateViews';
 import { TrackRow } from '../../shared/components/TrackRow';
 import type { Track } from '../../shared/types';
@@ -47,15 +48,15 @@ export function StatsPage() {
   if (isError || !data) return <ErrorState message="Couldn't load stats." onRetry={() => refetch()} />;
 
   const cards = [
-    { label: 'Total Streams', value: data.summary.total_streams.toLocaleString() },
-    { label: 'Minutes Listened', value: data.summary.total_minutes.toLocaleString() },
-    { label: 'Unique Tracks', value: data.summary.unique_tracks.toLocaleString() },
-    { label: 'Liked Tracks', value: data.summary.liked_count.toLocaleString() },
+    { label: 'Total Streams', value: data.summary.total_streams },
+    { label: 'Minutes Listened', value: data.summary.total_minutes },
+    { label: 'Unique Tracks', value: data.summary.unique_tracks },
+    { label: 'Liked Tracks', value: data.summary.liked_count },
   ];
 
   return (
-    <div className="space-y-8 pb-8">
-      <div className="flex items-center justify-between">
+    <div className="space-y-8 pb-8 relative">
+      <div className="flex items-center justify-between animate-blur-fade">
         <div>
           <button onClick={() => navigate(-1)} className="inline-flex items-center gap-1.5 text-xs text-brand-muted hover:text-white mb-2">
             <ArrowLeft className="w-4 h-4" /> Back
@@ -69,7 +70,7 @@ export function StatsPage() {
           <div key={c.label} className="p-4 rounded-2xl bg-white/[0.03] border border-white/[0.07] space-y-1">
             <p className="font-mono text-[10px] uppercase tracking-wider text-brand-muted">{c.label}</p>
             <p className="text-2xl md:text-3xl font-black font-mono tabular-nums" style={{ color: 'rgb(var(--kepo-accent))' }}>
-              {c.value}
+              <NumberTicker value={c.value} />
             </p>
           </div>
         ))}
