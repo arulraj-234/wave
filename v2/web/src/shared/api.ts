@@ -8,6 +8,15 @@ export function getToken(): string | null {
   }
 }
 
+export function getStoredUser<T = Record<string, unknown>>(): T | null {
+  try {
+    const raw = localStorage.getItem('kepo_user');
+    return raw ? (JSON.parse(raw) as T) : null;
+  } catch {
+    return null;
+  }
+}
+
 export function setAuthSession(token: string, user: unknown): void {
   localStorage.setItem('kepo_token', token);
   localStorage.setItem('kepo_user', JSON.stringify(user));

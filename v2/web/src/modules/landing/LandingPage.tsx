@@ -57,7 +57,8 @@ export function LandingPage() {
         body: JSON.stringify({ login_id: loginId, password }),
       });
       setAuthSession(res.token, res.user);
-      navigate(res.user.onboarding_completed ? '/discover' : '/onboarding', { replace: true });
+      if (res.user.role === 'admin') navigate('/admin', { replace: true });
+      else navigate(res.user.onboarding_completed ? '/discover' : '/onboarding', { replace: true });
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Login failed');
     } finally {

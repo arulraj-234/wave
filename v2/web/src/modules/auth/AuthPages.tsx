@@ -89,7 +89,8 @@ export function AuthCallbackPage() {
             body: JSON.stringify({ code, redirect_uri: getGoogleRedirectUri() }),
           });
           setAuthSession(res.token, res.user);
-          navigate(res.user.onboarding_completed ? '/' : '/onboarding', { replace: true });
+          if (res.user.role === 'admin') navigate('/admin', { replace: true });
+          else navigate(res.user.onboarding_completed ? '/' : '/onboarding', { replace: true });
         } catch (err) {
           if (active) setError(err instanceof Error ? err.message : 'Failed to finish Google sign-in');
         }
@@ -111,7 +112,8 @@ export function AuthCallbackPage() {
           body: JSON.stringify({ access_token: data.session.access_token }),
         });
         setAuthSession(res.token, res.user);
-        navigate(res.user.onboarding_completed ? '/' : '/onboarding', { replace: true });
+        if (res.user.role === 'admin') navigate('/admin', { replace: true });
+        else navigate(res.user.onboarding_completed ? '/' : '/onboarding', { replace: true });
       } catch (err) {
         if (active) setError(err instanceof Error ? err.message : 'Failed to finish sign-in');
       }
@@ -162,7 +164,8 @@ export function LoginPage() {
         body: JSON.stringify({ login_id: loginId, password }),
       });
       setAuthSession(res.token, res.user);
-      navigate(res.user.onboarding_completed ? '/' : '/onboarding', { replace: true });
+      if (res.user.role === 'admin') navigate('/admin', { replace: true });
+      else navigate(res.user.onboarding_completed ? '/' : '/onboarding', { replace: true });
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Login failed');
     } finally {

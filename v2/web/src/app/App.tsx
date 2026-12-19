@@ -1,6 +1,7 @@
-import { Home, Library, LogIn, LogOut, Search, BarChart3 } from 'lucide-react';
+import { Home, Library, LogIn, LogOut, Search, BarChart3, Shield } from 'lucide-react';
 import { BrowserRouter, NavLink, Route, Routes, useNavigate } from 'react-router-dom';
 import { useQueryClient } from '@tanstack/react-query';
+import { AdminPage } from '../modules/admin/AdminPage';
 import { AuthCallbackPage, OnboardingPage, RegisterPage } from '../modules/auth/AuthPages';
 import { LandingPage } from '../modules/landing/LandingPage';
 import { AlbumDetailPage, ArtistDetailPage, PlaylistDetailPage } from '../modules/listener/DetailPages';
@@ -10,12 +11,14 @@ import { SearchPage } from '../modules/listener/SearchPage';
 import { StatsPage } from '../modules/listener/StatsPage';
 import { BottomPlayer } from '../modules/player/BottomPlayer';
 import { PlayerProvider } from '../modules/player/PlayerContext';
-import { clearAuthSession, getToken } from '../shared/api';
+import { clearAuthSession, getStoredUser, getToken } from '../shared/api';
+import type { User } from '../shared/types';
 
 function ShellLayout({ children }: { children: React.ReactNode }) {
   const navigate = useNavigate();
   const qc = useQueryClient();
   const loggedIn = Boolean(getToken());
+  const isAdmin = getStoredUser<User>()?.role === 'admin';
   const navClass = ({ isActive }: { isActive: boolean }) =>
     `flex items-center gap-3 px-3 py-2.5 rounded-xl text-sm font-semibold transition-colors ${
       isActive ? 'bg-white/[0.1] text-white' : 'text-brand-muted hover:text-white hover:bg-white/[0.04]'
@@ -51,6 +54,11 @@ function ShellLayout({ children }: { children: React.ReactNode }) {
         <NavLink to="/stats" className={navClass}>
           <BarChart3 className="w-4 h-4" /> Stats
         </NavLink>
+        {isAdmin && (
+          <NavLink to="/admin" className={navClass}>
+            <Shield className="w-4 h-4 text-[#ff3b3f]" /> Admin
+          </NavLink>
+        )}
         {loggedIn ? (
           <button
             type="button"
@@ -73,13 +81,20 @@ function ShellLayout({ children }: { children: React.ReactNode }) {
             <img src="/kepo-logo-light.png" alt="Kepo" className="h-8 w-auto object-contain select-none" />
           </NavLink>
           {loggedIn ? (
-            <button
-              type="button"
-              onClick={handleLogout}
-              className="text-xs font-semibold text-brand-muted hover:text-white"
-            >
-              Sign Out
-            </button>
+            <div className="flex items-center gap-3">
+              {isAdmin && (
+                <NavLink to="/admin" className="text-xs font-semibold px-2.5 py-1 border border-[#d92027]/60 text-[#ff3b3f]">
+                  Admin
+                </NavLink>
+              )}
+              <button
+                type="button"
+                onClick={handleLogout}
+                className="text-xs font-semibold text-brand-muted hover:text-white"
+              >
+                Sign Out
+              </button>
+            </div>
           ) : (
             <NavLink to="/login" className="text-xs font-semibold px-3 py-1.5 rounded-full bg-white/[0.08] text-white">
               Sign In
@@ -162,6 +177,7 @@ export function App() {
           <Route path="/search" element={<ShellLayout><SearchPage /></ShellLayout>} />
           <Route path="/library" element={<ShellLayout><LibraryPage /></ShellLayout>} />
           <Route path="/stats" element={<ShellLayout><StatsPage /></ShellLayout>} />
+          <Route path="/admin" element={<AdminPage />} />
           <Route path="/library/playlist/:id" element={<ShellLayout><PlaylistDetailPage isLocal /></ShellLayout>} />
           <Route path="/artist/:id" element={<ShellLayout><ArtistDetailPage /></ShellLayout>} />
           <Route path="/album/:id" element={<ShellLayout><AlbumDetailPage /></ShellLayout>} />
