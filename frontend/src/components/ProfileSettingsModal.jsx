@@ -83,11 +83,22 @@ const ProfileSettingsModal = ({ isOpen, onClose, user, onUpdate, initialTab = 'p
     }
   }, [user, isOpen]);
 
+  const [previewObjectUrl, setPreviewObjectUrl] = useState('');
+
+  React.useEffect(() => {
+    return () => {
+      if (previewObjectUrl) URL.revokeObjectURL(previewObjectUrl);
+    };
+  }, [previewObjectUrl]);
+
   const handleFileChange = (e) => {
-    const file = e.target.files[0];
+    const file = e.target.files?.[0];
     if (file) {
+      if (previewObjectUrl) URL.revokeObjectURL(previewObjectUrl);
+      const nextUrl = URL.createObjectURL(file);
+      setPreviewObjectUrl(nextUrl);
       setSelectedFile(file);
-      setPreviewUrl(URL.createObjectURL(file));
+      setPreviewUrl(nextUrl);
       setStatus('dirty');
     }
   };
@@ -134,7 +145,7 @@ const ProfileSettingsModal = ({ isOpen, onClose, user, onUpdate, initialTab = 'p
     setFormData(prev => ({ ...prev, streaming_quality: quality }));
     try {
       const response = await api.post('/api/auth/profile', {
-        user_id: user.id,
+        user_id: user?.id ?? user?.user_id,
         streaming_quality: quality
       });
       if (response.data.success) {
@@ -169,7 +180,7 @@ const ProfileSettingsModal = ({ isOpen, onClose, user, onUpdate, initialTab = 'p
       }
 
       const response = await api.post('/api/auth/profile', {
-        user_id: user.id,
+        user_id: user?.id ?? user?.user_id,
         username: formData.username,
         avatar_url: finalAvatarUrl,
         first_name: formData.first_name?.trim(),

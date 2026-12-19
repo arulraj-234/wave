@@ -17,16 +17,20 @@ import BackgroundPrompt from './components/BackgroundPrompt';
 import ConsentModal from './components/ConsentModal';
 import { WaveFolderSync, getFolderSyncState, syncAuthContextToNative, restoreAuthFromNative } from './utils/folderSync';
 import { isNativeAndroid } from './utils/backgroundMode';
-const getDefaultRouteForUser = () => {
+const safeGetUser = () => {
   try {
-    const user = JSON.parse(localStorage.getItem('user') || '{}');
-    if (user.role === 'admin') return '/admin';
-    if (user.role === 'artist') return '/artist';
-    if (user.role === 'listener' && !user.onboarding_completed) return '/onboarding';
-    return '/dashboard';
+    return JSON.parse(localStorage.getItem('user') || '{}') || {};
   } catch {
-    return '/dashboard';
+    return {};
   }
+};
+
+const getDefaultRouteForUser = () => {
+  const user = safeGetUser();
+  if (user.role === 'admin') return '/admin';
+  if (user.role === 'artist') return '/artist';
+  if (user.role === 'listener' && !user.onboarding_completed) return '/onboarding';
+  return '/dashboard';
 };
 
 const HomeRedirect = ({ isAuthenticated }) => {
@@ -35,7 +39,7 @@ const HomeRedirect = ({ isAuthenticated }) => {
 };
 
 const ProtectedRoute = ({ children, allowedRoles, isAuthenticated }) => {
-  const user = JSON.parse(localStorage.getItem('user') || '{}');
+  const user = safeGetUser();
   if (!isAuthenticated) return <Navigate to="/login" replace />;
   
   if (allowedRoles && !allowedRoles.includes(user.role)) {

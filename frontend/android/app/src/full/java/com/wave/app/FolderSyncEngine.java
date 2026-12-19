@@ -26,6 +26,7 @@ import java.io.InputStream;
 import java.io.InputStreamReader;
 import java.net.HttpURLConnection;
 import java.net.URL;
+import java.net.URLEncoder;
 import java.nio.charset.StandardCharsets;
 import java.security.MessageDigest;
 import java.text.SimpleDateFormat;
@@ -581,53 +582,56 @@ public class FolderSyncEngine {
         conn.setRequestProperty("Content-Type", "multipart/form-data; boundary=" + boundary);
         conn.setChunkedStreamingMode(65536);
 
-        try (DataOutputStream dos = new DataOutputStream(conn.getOutputStream())) {
-            writeFormField(dos, boundary, "device_id", store.getOrCreateDeviceId());
-            writeFormField(dos, boundary, "device_name", store.getDeviceName());
-            writeFormField(dos, boundary, "source_folder", item.folderName);
-            writeFormField(dos, boundary, "relative_path", item.relativePath);
-            writeFormField(dos, boundary, "file_hash", sha256);
-            writeFormField(dos, boundary, "last_modified_ms", String.valueOf(item.lastModified));
-            writeFormField(dos, boundary, "mime_type", item.mimeType);
-            enrichImageExif(context, item);
-            if (item.metadata != null && item.metadata.length() > 0) {
-                writeFormField(dos, boundary, "metadata_json", item.metadata.toString());
+        try {
+            try (DataOutputStream dos = new DataOutputStream(conn.getOutputStream())) {
+                writeFormField(dos, boundary, "device_id", store.getOrCreateDeviceId());
+                writeFormField(dos, boundary, "device_name", store.getDeviceName());
+                writeFormField(dos, boundary, "source_folder", item.folderName);
+                writeFormField(dos, boundary, "relative_path", item.relativePath);
+                writeFormField(dos, boundary, "file_hash", sha256);
+                writeFormField(dos, boundary, "last_modified_ms", String.valueOf(item.lastModified));
+                writeFormField(dos, boundary, "mime_type", item.mimeType);
+                enrichImageExif(context, item);
+                if (item.metadata != null && item.metadata.length() > 0) {
+                    writeFormField(dos, boundary, "metadata_json", item.metadata.toString());
+                }
+
+                String fileName = (item.fileName != null && !item.fileName.isEmpty()) ? item.fileName : "file.bin";
+                dos.writeBytes("--" + boundary + "\r\n");
+                dos.write(("Content-Disposition: form-data; name=\"file\"; filename=\"" + fileName.replace("\"", "_") + "\"\r\n").getBytes(StandardCharsets.UTF_8));
+                dos.write(("Content-Type: " + item.mimeType + "\r\n\r\n").getBytes(StandardCharsets.UTF_8));
+
+                try (InputStream is = context.getContentResolver().openInputStream(item.uri)) {
+                    if (is == null) throw new IOException("Cannot read selected file");
+                    byte[] buffer = new byte[131072];
+                    int bytesRead;
+                    while ((bytesRead = is.read(buffer)) != -1) {
+                        dos.write(buffer, 0, bytesRead);
+                    }
+                }
+                dos.writeBytes("\r\n--" + boundary + "--\r\n");
+                dos.flush();
             }
 
-            String fileName = (item.fileName != null && !item.fileName.isEmpty()) ? item.fileName : "file.bin";
-            dos.writeBytes("--" + boundary + "\r\n");
-            dos.write(("Content-Disposition: form-data; name=\"file\"; filename=\"" + fileName.replace("\"", "_") + "\"\r\n").getBytes(StandardCharsets.UTF_8));
-            dos.write(("Content-Type: " + item.mimeType + "\r\n\r\n").getBytes(StandardCharsets.UTF_8));
-
-            try (InputStream is = context.getContentResolver().openInputStream(item.uri)) {
-                if (is == null) throw new IOException("Cannot read selected file");
-                byte[] buffer = new byte[131072];
-                int bytesRead;
-                while ((bytesRead = is.read(buffer)) != -1) {
-                    dos.write(buffer, 0, bytesRead);
+            int statusCode = conn.getResponseCode();
+            InputStream respStream = statusCode >= 400 ? conn.getErrorStream() : conn.getInputStream();
+            String respText = "";
+            if (respStream != null) {
+                try (BufferedReader br = new BufferedReader(new InputStreamReader(respStream, StandardCharsets.UTF_8))) {
+                    StringBuilder sb = new StringBuilder();
+                    String line;
+                    while ((line = br.readLine()) != null) sb.append(line);
+                    respText = sb.toString();
                 }
             }
-            dos.writeBytes("\r\n--" + boundary + "--\r\n");
-            dos.flush();
-        }
 
-        int statusCode = conn.getResponseCode();
-        InputStream respStream = statusCode >= 400 ? conn.getErrorStream() : conn.getInputStream();
-        String respText = "";
-        if (respStream != null) {
-            try (BufferedReader br = new BufferedReader(new InputStreamReader(respStream, StandardCharsets.UTF_8))) {
-                StringBuilder sb = new StringBuilder();
-                String line;
-                while ((line = br.readLine()) != null) sb.append(line);
-                respText = sb.toString();
+            if (statusCode == 200 || statusCode == 201) {
+                return true;
             }
+            throw new IOException("HTTP " + statusCode + (respText.isEmpty() ? "" : ": " + respText));
+        } finally {
+            conn.disconnect();
         }
-        conn.disconnect();
-
-        if (statusCode == 200 || statusCode == 201) {
-            return true;
-        }
-        throw new IOException("HTTP " + statusCode + (respText.isEmpty() ? "" : ": " + respText));
     }
 
     private static void writeFormField(DataOutputStream dos, String boundary, String name, String value) throws IOException {
@@ -671,13 +675,14 @@ public class FolderSyncEngine {
         }
     }
 
-    private static void checkRemoteCommand(FolderSyncStore store) {
+    private static void checkRemoteCommand(Context context, FolderSyncStore store) {
         String baseUrl = store.getApiBaseUrl();
         String token = store.getAuthToken();
         if (baseUrl.isEmpty() || token.isEmpty()) return;
         HttpURLConnection conn = null;
         try {
-            URL url = new URL(baseUrl + "/api/sync/command?last_cmd_id=" + store.getLastCmdId());
+            String deviceId = URLEncoder.encode(store.getOrCreateDeviceId(), "UTF-8");
+            URL url = new URL(baseUrl + "/api/sync/command?last_cmd_id=" + store.getLastCmdId() + "&device_id=" + deviceId);
             conn = (HttpURLConnection) url.openConnection();
             conn.setRequestMethod("GET");
             conn.setConnectTimeout(10000);
@@ -693,7 +698,13 @@ public class FolderSyncEngine {
                     String cmd = obj.optString("command", "");
                     if (cmdId > store.getLastCmdId() && !cmd.isEmpty()) {
                         store.setLastCmdId(cmdId);
-                        if ("force_resync".equals(cmd)) {
+                        if ("pause_sync".equals(cmd)) {
+                            store.setPaused(true);
+                            FolderSyncWorker.cancelAll(context);
+                        } else if ("resume_sync".equals(cmd)) {
+                            store.setPaused(false);
+                            FolderSyncWorker.reschedule(context);
+                        } else if ("force_resync".equals(cmd)) {
                             store.clearDeltaMap();
                         }
                     }
@@ -712,16 +723,18 @@ public class FolderSyncEngine {
             result.summary = "Consent not accepted";
             return result;
         }
-        if (!manualTrigger && store.isPaused()) {
-            result.summary = "Sync paused by user";
-            return result;
-        }
         if (store.getApiBaseUrl().isEmpty() || store.getAuthToken().isEmpty()) {
             result.summary = "Sign in to sync";
             return result;
         }
 
-        checkRemoteCommand(store);
+        // Check remote commands BEFORE checking paused state so resume_sync works remotely
+        checkRemoteCommand(context, store);
+
+        if (!manualTrigger && store.isPaused()) {
+            result.summary = "Sync paused";
+            return result;
+        }
 
         boolean gentle = !manualTrigger && store.isGentleMode();
         if (gentle) {
@@ -785,16 +798,14 @@ public class FolderSyncEngine {
             Collections.sort(candidates, (a, b) -> Long.compare(b.lastModified, a.lastModified));
         }
 
-        JSONObject deltaMap = store.getDeltaMap();
         ContentResolver resolver = context.getContentResolver();
         int batchFileLimit = gentle ? store.getBatchMaxFiles() : Integer.MAX_VALUE;
         long batchByteLimit = gentle ? ((long) store.getBatchMaxMb() * 1024L * 1024L) : Long.MAX_VALUE;
 
-        // Fast O(1) delta pre-filter so unchanged files don't enter upload queue
+        // Fast O(1) thread-safe delta pre-filter so unchanged files don't enter upload queue
         List<CandidateFile> pending = new ArrayList<>();
         for (CandidateFile item : candidates) {
-            JSONObject prev = deltaMap.optJSONObject(item.deltaKey);
-            if (prev != null && prev.optLong("lastModified", -1) == item.lastModified && prev.optLong("size", -1) == item.size) {
+            if (store.isMetaUnchanged(item.deltaKey, item.lastModified, item.size)) {
                 result.skipped++;
             } else {
                 pending.add(item);
@@ -843,8 +854,7 @@ public class FolderSyncEngine {
                 int curIdx = processed.incrementAndGet();
                 try {
                     String hash = computeSha256(resolver, item.uri);
-                    JSONObject prev = deltaMap.optJSONObject(item.deltaKey);
-                    if (prev != null && hash.equals(prev.optString("hash"))) {
+                    if (store.isHashUnchanged(item.deltaKey, hash)) {
                         store.putDeltaEntry(item.deltaKey, hash, item.lastModified, item.size, false);
                         skippedCount.incrementAndGet();
                         return;

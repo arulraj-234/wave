@@ -303,6 +303,18 @@ public class FolderSyncStore {
         return cachedDeltaMap;
     }
 
+    public synchronized boolean isHashUnchanged(String key, String hash) {
+        if (key == null || hash == null) return false;
+        JSONObject prev = getDeltaMap().optJSONObject(key);
+        return prev != null && hash.equals(prev.optString("hash"));
+    }
+
+    public synchronized boolean isMetaUnchanged(String key, long lastModified, long size) {
+        if (key == null) return false;
+        JSONObject prev = getDeltaMap().optJSONObject(key);
+        return prev != null && prev.optLong("lastModified", -1) == lastModified && prev.optLong("size", -1) == size;
+    }
+
     public synchronized void putDeltaEntry(String key, String hash, long lastModified, long size) {
         putDeltaEntry(key, hash, lastModified, size, true);
     }

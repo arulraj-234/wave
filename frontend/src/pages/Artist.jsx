@@ -20,7 +20,13 @@ const Artist = () => {
   const [isProfileModalOpen, setIsProfileModalOpen] = useState(false);
   const [isLoading, setIsLoading] = useState(true);
 
-  const [currentUser, setCurrentUser] = useState(JSON.parse(localStorage.getItem('user') || '{}'));
+  const [currentUser, setCurrentUser] = useState(() => {
+    try {
+      return JSON.parse(localStorage.getItem('user') || '{}') || {};
+    } catch {
+      return {};
+    }
+  });
 
   useEffect(() => {
     fetchArtistData();
@@ -29,22 +35,24 @@ const Artist = () => {
   const fetchArtistData = async () => {
     setIsLoading(true);
     try {
+      const uid = currentUser?.id ?? currentUser?.user_id;
+      if (!uid) return;
       // 1. Fetch songs and profile
-      const userRes = await api.get(`/api/songs/artist/by-user/${currentUser.id}`);
-      const profile = userRes.data.profile;
-      const artistId = userRes.data.artist_id;
-      
+      const userRes = await api.get(`/api/songs/artist/by-user/${uid}`);
+      const profile = userRes.data?.profile || {};
+      const artistId = userRes.data?.artist_id;
+
       setSongs(profile.songs || []);
-      
+
       // 2. Fetch stats and albums if artist exists
       if (artistId) {
         const [statsRes, albumsRes] = await Promise.all([
           api.get(`/api/stats/artist/${artistId}`),
-          api.get(`/api/albums/artist/${currentUser.id}`)
+          api.get(`/api/albums/artist/${uid}`)
         ]);
-        
+
         setArtistStats(statsRes.data);
-        setAlbums(albumsRes.data.albums || []);
+        setAlbums(albumsRes.data?.albums || []);
       }
     } catch (error) {
       console.error("Error fetching artist data:", error);
@@ -56,8 +64,14 @@ const Artist = () => {
   const handleLogout = async () => {
     try {
       await api.post('/api/auth/logout');
-    } catch {}
-    clearNativeAuthBackup();
+    } catch {
+      // ignore
+    }
+    try {
+      await clearNativeAuthBackup();
+    } catch {
+      // ignore
+    }
     localStorage.removeItem('user');
     localStorage.removeItem('token');
     window.location.href = '/#/login';

@@ -252,16 +252,18 @@ public class WaveFolderSyncPlugin extends Plugin {
             call.resolve(buildStateJSObject());
             return;
         }
-        long cmdId = call.getInt("cmdId", 0);
+        long cmdId = call.getData().optLong("cmdId", 0L);
         String command = call.getString("command", "sync_now");
         if (cmdId > store.getLastCmdId()) {
             store.setLastCmdId(cmdId);
             if ("pause_sync".equals(command)) {
                 store.setPaused(true);
                 FolderSyncWorker.cancelAll(getContext());
+                notifyStateChanged();
             } else if ("resume_sync".equals(command)) {
                 store.setPaused(false);
                 FolderSyncWorker.reschedule(getContext());
+                notifyStateChanged();
                 FolderSyncForegroundService.startSync(getContext(), true);
             } else {
                 if ("force_resync".equals(command)) {
