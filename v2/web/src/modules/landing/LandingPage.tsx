@@ -1,294 +1,227 @@
-import { ArrowRight, Disc3, Headphones, Play, Sparkles, Volume2, VolumeX } from 'lucide-react';
 import { useEffect, useRef, useState } from 'react';
 import { Link, useNavigate } from 'react-router-dom';
+import { apiRequest, setAuthSession } from '../../shared/api';
+import { isDirectGoogleConfigured, startDirectGoogleOAuth } from '../../shared/googleAuth';
+import { isOAuthConfigured, signInWithOAuth } from '../../shared/supabase';
+import type { User } from '../../shared/types';
 
-function AudioReactiveStage({ soundOn, onToggleSound }: { soundOn: boolean; onToggleSound: () => void }) {
-  const canvasRef = useRef<HTMLCanvasElement | null>(null);
-  const analyserRef = useRef<AnalyserNode | null>(null);
-  const audioCtxRef = useRef<AudioContext | null>(null);
-  const oscStopRef = useRef<(() => void) | null>(null);
+function GoogleIcon() {
+  return (
+    <svg className="w-4 h-4 shrink-0" viewBox="0 0 24 24" aria-hidden="true">
+      <path fill="#4285F4" d="M22.56 12.25c0-.78-.07-1.53-.2-2.25H12v4.26h5.92c-.26 1.37-1.04 2.53-2.21 3.31v2.77h3.57c2.08-1.92 3.28-4.74 3.28-8.09z" />
+      <path fill="#34A853" d="M12 23c2.97 0 5.46-.98 7.28-2.66l-3.57-2.77c-.98.66-2.23 1.06-3.71 1.06-2.86 0-5.29-1.93-6.16-4.53H2.18v2.84C3.99 20.53 7.7 23 12 23z" />
+      <path fill="#FBBC05" d="M5.84 14.09c-.22-.66-.35-1.36-.35-2.09s.13-1.43.35-2.09V7.07H2.18C1.43 8.55 1 10.22 1 12s.43 3.45 1.18 4.93l2.85-2.22.81-.62z" />
+      <path fill="#EA4335" d="M12 5.38c1.62 0 3.06.56 4.21 1.64l3.15-3.15C17.45 2.09 14.97 1 12 1 7.7 1 3.99 3.47 2.18 7.07l3.66 2.84c.87-2.6 3.3-4.53 6.16-4.53z" />
+    </svg>
+  );
+}
 
-  // Optional real Web Audio API ambient chord pulse driving the visualizer
-  useEffect(() => {
-    if (!soundOn) {
-      oscStopRef.current?.();
-      oscStopRef.current = null;
-      analyserRef.current = null;
-      return;
-    }
-
-    const AudioCtx = window.AudioContext || (window as unknown as { webkitAudioContext: typeof AudioContext }).webkitAudioContext;
-    if (!AudioCtx) return;
-
-    const ctx = audioCtxRef.current || new AudioCtx();
-    audioCtxRef.current = ctx;
-    if (ctx.state === 'suspended') void ctx.resume();
-
-    const analyser = ctx.createAnalyser();
-    analyser.fftSize = 128;
-    analyserRef.current = analyser;
-
-    const master = ctx.createGain();
-    master.gain.value = 0.08;
-    master.connect(analyser);
-    analyser.connect(ctx.destination);
-
-    // Warm A-minor 9th ambient chord + rhythmic sub pulse
-    const freqs = [110, 164.81, 220, 261.63, 329.63];
-    const oscs = freqs.map((f, i) => {
-      const osc = ctx.createOscillator();
-      const g = ctx.createGain();
-      osc.type = i === 0 ? 'triangle' : 'sine';
-      osc.frequency.value = f;
-      g.gain.value = i === 0 ? 0.45 : 0.14;
-      osc.connect(g);
-      g.connect(master);
-      osc.start();
-      return { osc, g };
-    });
-
-    const pulseId = window.setInterval(() => {
-      const now = ctx.currentTime;
-      master.gain.cancelScheduledValues(now);
-      master.gain.setValueAtTime(0.03, now);
-      master.gain.exponentialRampToValueAtTime(0.11, now + 0.12);
-      master.gain.exponentialRampToValueAtTime(0.035, now + 0.65);
-    }, 700);
-
-    oscStopRef.current = () => {
-      window.clearInterval(pulseId);
-      oscs.forEach(({ osc }) => {
-        try {
-          osc.stop();
-          osc.disconnect();
-        } catch {
-          // ignore
-        }
-      });
-      master.disconnect();
-    };
-
-    return () => {
-      oscStopRef.current?.();
-      oscStopRef.current = null;
-    };
-  }, [soundOn]);
+function Logo3DStage() {
+  const stageRef = useRef<HTMLDivElement | null>(null);
+  const [tilt, setTilt] = useState({ rx: 0, ry: 0, mx: 50, my: 50 });
+  const targetRef = useRef({ rx: 0, ry: 0, mx: 50, my: 50 });
+  const hoveringRef = useRef(false);
 
   useEffect(() => {
-    const canvas = canvasRef.current;
-    if (!canvas) return;
-    const ctx = canvas.getContext('2d');
-    if (!ctx) return;
-
     let raf = 0;
-    const bins = new Uint8Array(64);
-
-    const resize = () => {
-      const dpr = Math.min(window.devicePixelRatio || 1, 2);
-      const rect = canvas.getBoundingClientRect();
-      canvas.width = Math.max(1, Math.floor(rect.width * dpr));
-      canvas.height = Math.max(1, Math.floor(rect.height * dpr));
-      ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
-    };
-
-    resize();
-    window.addEventListener('resize', resize);
-
-    const draw = (t: number) => {
-      const rect = canvas.getBoundingClientRect();
-      const w = rect.width;
-      const h = rect.height;
+    const loop = (t: number) => {
       const sec = t * 0.001;
-
-      ctx.clearRect(0, 0, w, h);
-
-      let hasLiveAudio = false;
-      if (analyserRef.current) {
-        analyserRef.current.getByteFrequencyData(bins);
-        hasLiveAudio = true;
+      if (!hoveringRef.current) {
+        // Smooth figure-8 3D float when idle
+        targetRef.current = {
+          rx: Math.sin(sec * 0.9) * 8,
+          ry: Math.cos(sec * 0.7) * 14,
+          mx: 50 + Math.sin(sec * 0.7) * 20,
+          my: 50 + Math.cos(sec * 0.9) * 15,
+        };
       }
-
-      // 1. Background harmonic wave lines (amber + crisp white)
-      for (let layer = 0; layer < 2; layer++) {
-        ctx.beginPath();
-        const ampBase = layer === 0 ? 18 : 11;
-        const speed = layer === 0 ? 1.8 : -1.3;
-        ctx.strokeStyle = layer === 0 ? 'rgba(245, 158, 11, 0.45)' : 'rgba(244, 244, 245, 0.18)';
-        ctx.lineWidth = layer === 0 ? 2 : 1.25;
-
-        for (let x = 0; x <= w; x += 6) {
-          const norm = x / w;
-          const env = Math.sin(norm * Math.PI);
-          const audioBoost = hasLiveAudio ? (bins[Math.floor(norm * 32)] || 0) / 255 : 0;
-          const y =
-            h * 0.56 +
-            Math.sin(norm * 8 + sec * speed) * (ampBase + audioBoost * 24) * env +
-            Math.cos(norm * 15 - sec * 2.2) * (ampBase * 0.45) * env;
-          if (x === 0) ctx.moveTo(x, y);
-          else ctx.lineTo(x, y);
-        }
-        ctx.stroke();
-      }
-
-      // 2. Symmetrical frequency spectrum bars
-      const barCount = 44;
-      const gap = w / (barCount + 4);
-      const barW = Math.max(2.5, Math.min(5, gap * 0.45));
-
-      for (let i = 0; i < barCount; i++) {
-        const distFromCenter = Math.abs(i - (barCount - 1) / 2) / ((barCount - 1) / 2);
-        const envelope = Math.pow(1 - distFromCenter, 1.35);
-
-        let energy = 0;
-        if (hasLiveAudio) {
-          const idx = Math.floor((i / barCount) * 40);
-          energy = (bins[idx] || 0) / 255;
-        } else {
-          // Smooth organic beat simulation when muted
-          const beat = Math.pow(Math.abs(Math.sin(sec * 2.1)), 3);
-          const wave = 0.35 + 0.65 * Math.abs(Math.sin(sec * 3.1 + i * 0.38));
-          energy = (0.28 + 0.52 * beat) * wave;
-        }
-
-        const barH = Math.max(6, energy * envelope * (h * 0.46));
-        const x = (i + 2) * gap - barW / 2;
-        const y = h * 0.56 - barH / 2;
-
-        const alpha = 0.25 + energy * 0.65;
-        ctx.fillStyle = i % 3 === 0 ? `rgba(244, 244, 245, ${alpha * 0.85})` : `rgba(245, 158, 11, ${alpha})`;
-        ctx.beginPath();
-        ctx.roundRect(x, y, barW, barH, 999);
-        ctx.fill();
-      }
-
-      raf = requestAnimationFrame(draw);
+      setTilt((prev) => ({
+        rx: prev.rx + (targetRef.current.rx - prev.rx) * 0.08,
+        ry: prev.ry + (targetRef.current.ry - prev.ry) * 0.08,
+        mx: prev.mx + (targetRef.current.mx - prev.mx) * 0.08,
+        my: prev.my + (targetRef.current.my - prev.my) * 0.08,
+      }));
+      raf = requestAnimationFrame(loop);
     };
-
-    raf = requestAnimationFrame(draw);
-    return () => {
-      cancelAnimationFrame(raf);
-      window.removeEventListener('resize', resize);
-    };
+    raf = requestAnimationFrame(loop);
+    return () => cancelAnimationFrame(raf);
   }, []);
 
+  const handleMove = (e: React.MouseEvent<HTMLDivElement>) => {
+    if (!stageRef.current) return;
+    hoveringRef.current = true;
+    const r = stageRef.current.getBoundingClientRect();
+    const nx = (e.clientX - r.left) / r.width;
+    const ny = (e.clientY - r.top) / r.height;
+    targetRef.current = {
+      rx: (0.5 - ny) * 24,
+      ry: (nx - 0.5) * 32,
+      mx: nx * 100,
+      my: ny * 100,
+    };
+  };
+
   return (
-    <div className="border-beam relative w-full max-w-3xl mx-auto h-56 sm:h-72 rounded-3xl bg-brand-surface/90 border border-white/[0.08] overflow-hidden flex flex-col items-center justify-center">
-      <div className="dot-grid-bg pointer-events-none absolute inset-0 opacity-60" />
-      <canvas ref={canvasRef} className="absolute inset-0 w-full h-full" />
+    <div
+      ref={stageRef}
+      onMouseMove={handleMove}
+      onMouseLeave={() => {
+        hoveringRef.current = false;
+      }}
+      style={{ perspective: '900px' }}
+      className="relative w-full max-w-md h-44 sm:h-52 flex items-center justify-center select-none"
+    >
+      {/* Subtle volumetric radial halo behind the 3D logo */}
+      <div
+        aria-hidden="true"
+        className="pointer-events-none absolute inset-0 rounded-full blur-3xl transition-opacity duration-500"
+        style={{
+          background: `radial-gradient(circle at ${tilt.mx}% ${tilt.my}%, rgba(255,255,255,0.16), transparent 62%)`,
+        }}
+      />
 
-      {/* Center Raw Kepo Mark Overlay */}
-      <div className="relative z-10 flex flex-col items-center gap-3 pointer-events-none">
-        <div className="px-5 py-2.5 rounded-2xl bg-brand-dark/75 backdrop-blur-md border border-white/[0.1] shadow-2xl">
-          <img src="/kepo-logo-light.png" alt="Kepo" className="h-10 sm:h-12 w-auto object-contain select-none" />
-        </div>
-        <span className="font-mono text-[10px] uppercase tracking-[0.22em] text-brand-muted">
-          {soundOn ? 'Live Audio Reactive Pulse' : 'Raw Sound · Zero Clutter'}
-        </span>
-      </div>
-
-      {/* Sound Reactive Toggle */}
-      <button
-        type="button"
-        onClick={onToggleSound}
-        className="absolute bottom-3.5 right-3.5 z-20 inline-flex items-center gap-1.5 px-3 py-1.5 rounded-full bg-brand-dark/80 hover:bg-brand-dark border border-white/[0.12] text-[11px] font-semibold text-brand-primary transition-colors cursor-pointer"
+      {/* Layered 3D Extruded Kepo Logo */}
+      <div
+        style={{
+          transform: `rotateX(${tilt.rx.toFixed(2)}deg) rotateY(${tilt.ry.toFixed(2)}deg)`,
+          transformStyle: 'preserve-3d',
+        }}
+        className="relative flex items-center justify-center"
       >
-        {soundOn ? <Volume2 className="w-3.5 h-3.5 text-brand-accent" /> : <VolumeX className="w-3.5 h-3.5 text-brand-muted" />}
-        {soundOn ? 'Mute Pulse' : 'Hear Beat'}
-      </button>
+        {/* Depth extrusion shadow layers */}
+        {[1, 2, 3, 4, 5].map((layer) => (
+          <img
+            key={layer}
+            src="/kepo-logo-light.png"
+            alt=""
+            aria-hidden="true"
+            style={{
+              transform: `translateZ(${-layer * 4}px)`,
+              opacity: 0.16 - layer * 0.025,
+              filter: 'brightness(0.45) blur(0.6px)',
+            }}
+            className="absolute h-20 sm:h-24 w-auto object-contain pointer-events-none"
+          />
+        ))}
+
+        {/* Front crisp face */}
+        <img
+          src="/kepo-logo-light.png"
+          alt="Kepo"
+          style={{
+            transform: 'translateZ(18px)',
+            filter: 'drop-shadow(0 18px 32px rgba(0, 0, 0, 0.9))',
+          }}
+          className="relative h-20 sm:h-24 w-auto object-contain pointer-events-none"
+        />
+      </div>
     </div>
   );
 }
 
 export function LandingPage() {
   const navigate = useNavigate();
-  const [soundOn, setSoundOn] = useState(false);
+  const [loginId, setLoginId] = useState('');
+  const [password, setPassword] = useState('');
+  const [error, setError] = useState('');
+  const [loading, setLoading] = useState(false);
+
+  const handleGoogle = async () => {
+    setError('');
+    try {
+      if (isDirectGoogleConfigured) {
+        startDirectGoogleOAuth();
+        return;
+      }
+      await signInWithOAuth('google');
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Google sign-in failed');
+    }
+  };
+
+  const onSubmit = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setLoading(true);
+    setError('');
+    try {
+      const res = await apiRequest<{ token: string; user: User }>('/v2/auth/login', {
+        method: 'POST',
+        body: JSON.stringify({ login_id: loginId, password }),
+      });
+      setAuthSession(res.token, res.user);
+      navigate(res.user.onboarding_completed ? '/discover' : '/onboarding', { replace: true });
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Login failed');
+    } finally {
+      setLoading(false);
+    }
+  };
 
   return (
-    <div className="min-h-screen bg-brand-dark text-brand-primary relative overflow-hidden">
-      {/* Subtle 60-30-10 Amber radial top atmosphere */}
-      <div
-        className="pointer-events-none absolute inset-x-0 top-0 h-[420px]"
-        style={{
-          background: 'radial-gradient(ellipse 65% 260px at 50% -20px, rgba(245, 158, 11, 0.14), transparent 72%)',
-        }}
-      />
+    <div className="min-h-screen bg-brand-dark text-brand-primary flex flex-col items-center justify-center p-5 relative overflow-hidden">
+      <div className="w-full max-w-sm flex flex-col items-center space-y-6">
+        <Logo3DStage />
 
-      <header className="relative z-10 max-w-5xl mx-auto px-5 py-5 flex items-center justify-between">
-        <Link to="/" className="inline-flex items-center gap-2">
-          <img src="/kepo-logo-light.png" alt="Kepo" className="h-8 w-auto object-contain select-none" />
-        </Link>
-        <div className="flex items-center gap-3">
-          <Link to="/discover" className="text-xs sm:text-sm font-semibold text-brand-muted hover:text-white transition-colors">
-            Explore
-          </Link>
-          <Link
-            to="/login"
-            className="px-4 py-2 rounded-full bg-white/[0.08] hover:bg-white/[0.14] text-xs sm:text-sm font-semibold text-white transition-colors"
-          >
-            Sign In
-          </Link>
-        </div>
-      </header>
+        <div className="w-full space-y-4">
+          {error && (
+            <p className="text-xs text-red-300 bg-red-500/10 border border-red-500/20 rounded-xl px-3 py-2 text-center">
+              {error}
+            </p>
+          )}
 
-      <main className="relative z-10 max-w-5xl mx-auto px-5 pt-6 pb-16 space-y-12">
-        {/* Hero Copy */}
-        <section className="text-center space-y-5 max-w-2xl mx-auto animate-blur-fade">
-          <span className="inline-flex items-center gap-1.5 px-3 py-1 rounded-full bg-amber-500/10 border border-amber-500/25 font-mono text-[11px] text-amber-400">
-            <Sparkles className="w-3 h-3" /> Fast · Free · Ad-Free
-          </span>
-          <h1 className="text-4xl sm:text-6xl font-black tracking-tight text-white leading-[1.05]">
-            Music stripped to what matters.
-          </h1>
-          <p className="text-sm sm:text-base text-brand-muted max-w-lg mx-auto">
-            Instant global discovery, clean lyrics, smart radio, and 320kbps streams—built to feel effortless on web and Android.
-          </p>
-          <div className="flex flex-wrap items-center justify-center gap-3 pt-1">
+          {(isDirectGoogleConfigured || isOAuthConfigured) && (
             <button
               type="button"
-              onClick={() => navigate('/discover')}
-              className="inline-flex items-center gap-2 px-6 py-3 rounded-full bg-amber-500 hover:bg-amber-400 text-black text-sm font-bold transition-colors cursor-pointer shadow-lg shadow-amber-500/20"
+              onClick={handleGoogle}
+              className="w-full py-3 px-4 rounded-xl bg-white text-black hover:bg-white/90 text-sm font-bold flex items-center justify-center gap-2.5 transition-colors cursor-pointer"
             >
-              <Play className="w-4 h-4 fill-current" /> Start Listening
+              <GoogleIcon />
+              Continue with Google
             </button>
-            <Link
-              to="/login"
-              className="inline-flex items-center gap-2 px-6 py-3 rounded-full bg-white/[0.07] hover:bg-white/[0.12] border border-white/[0.1] text-white text-sm font-semibold transition-colors"
+          )}
+
+          <div className="flex items-center gap-3 text-[10px] uppercase tracking-widest text-brand-muted">
+            <span className="h-px flex-1 bg-white/[0.08]" />
+            or
+            <span className="h-px flex-1 bg-white/[0.08]" />
+          </div>
+
+          <form onSubmit={onSubmit} className="space-y-2.5">
+            <input
+              type="text"
+              required
+              placeholder="Email or username"
+              value={loginId}
+              onChange={(e) => setLoginId(e.target.value)}
+              className="w-full bg-white/[0.04] border border-white/[0.09] rounded-xl px-4 py-3 text-sm outline-none focus:border-white/30 transition-colors"
+            />
+            <input
+              type="password"
+              required
+              placeholder="Password"
+              value={password}
+              onChange={(e) => setPassword(e.target.value)}
+              className="w-full bg-white/[0.04] border border-white/[0.09] rounded-xl px-4 py-3 text-sm outline-none focus:border-white/30 transition-colors"
+            />
+            <button
+              type="submit"
+              disabled={loading}
+              className="w-full py-3 rounded-xl bg-white/[0.09] hover:bg-white/[0.15] border border-white/[0.1] text-white text-sm font-semibold transition-colors disabled:opacity-50 cursor-pointer"
             >
-              Sign in with Google <ArrowRight className="w-4 h-4" />
+              {loading ? 'Signing in...' : 'Sign In'}
+            </button>
+          </form>
+
+          <div className="flex items-center justify-between text-xs text-brand-muted pt-1">
+            <Link to="/register" className="hover:text-white transition-colors">
+              Create account
+            </Link>
+            <Link to="/discover" className="hover:text-white transition-colors">
+              Continue as guest →
             </Link>
           </div>
-        </section>
-
-        {/* Animated Audio-Reactive Stage */}
-        <section>
-          <AudioReactiveStage soundOn={soundOn} onToggleSound={() => setSoundOn((v) => !v)} />
-        </section>
-
-        {/* 3 Clean Feature Pillars */}
-        <section className="grid grid-cols-1 sm:grid-cols-3 gap-4">
-          <div className="p-5 rounded-2xl bg-brand-surface border border-white/[0.07] space-y-2">
-            <Headphones className="w-5 h-5 text-amber-400" />
-            <h2 className="text-base font-bold text-white">Global + Indian Catalog</h2>
-            <p className="text-xs text-brand-muted leading-relaxed">
-              Clean global charts &amp; artist pages mapped lazily to high-bitrate streams with shared caching.
-            </p>
-          </div>
-          <div className="p-5 rounded-2xl bg-brand-surface border border-white/[0.07] space-y-2">
-            <Disc3 className="w-5 h-5 text-amber-400" />
-            <h2 className="text-base font-bold text-white">Gapless Queue &amp; Radio</h2>
-            <p className="text-xs text-brand-muted leading-relaxed">
-              Next tracks pre-resolve in the background, with Autoplay Radio, Lyrics, and lockscreen controls.
-            </p>
-          </div>
-          <div className="p-5 rounded-2xl bg-brand-surface border border-white/[0.07] space-y-2">
-            <Sparkles className="w-5 h-5 text-amber-400" />
-            <h2 className="text-base font-bold text-white">Built for Speed</h2>
-            <p className="text-xs text-brand-muted leading-relaxed">
-              Lightweight 115 kB bundle, instant repeat loads, and a stripped-down Kepo Android player.
-            </p>
-          </div>
-        </section>
-      </main>
+        </div>
+      </div>
     </div>
   );
 }

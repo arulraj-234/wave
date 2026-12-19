@@ -1,7 +1,7 @@
 import { Home, Library, LogIn, LogOut, Search, BarChart3 } from 'lucide-react';
 import { BrowserRouter, NavLink, Route, Routes, useNavigate } from 'react-router-dom';
 import { useQueryClient } from '@tanstack/react-query';
-import { AuthCallbackPage, LoginPage, OnboardingPage, RegisterPage } from '../modules/auth/AuthPages';
+import { AuthCallbackPage, OnboardingPage, RegisterPage } from '../modules/auth/AuthPages';
 import { LandingPage } from '../modules/landing/LandingPage';
 import { AlbumDetailPage, ArtistDetailPage, PlaylistDetailPage } from '../modules/listener/DetailPages';
 import { HomePage } from '../modules/listener/HomePage';
@@ -153,7 +153,7 @@ export function App() {
     <PlayerProvider>
       <BrowserRouter>
         <Routes>
-          <Route path="/login" element={<LoginPage />} />
+          <Route path="/login" element={<LandingPage />} />
           <Route path="/register" element={<RegisterPage />} />
           <Route path="/auth/callback" element={<AuthCallbackPage />} />
           <Route path="/onboarding" element={<OnboardingPage />} />

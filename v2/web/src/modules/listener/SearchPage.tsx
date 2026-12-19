@@ -235,7 +235,7 @@ export function SearchPage() {
                       else if (topResult.kind === 'album') navigate(`/album/${topResult.item.id}`);
                       else playTrack(topResult.item, tracks);
                     }}
-                    className="border-beam group relative p-5 rounded-2xl bg-brand-surface/90 hover:bg-white/[0.06] border border-white/[0.07] cursor-pointer transition-colors space-y-4 animate-blur-fade"
+                    className="group relative p-5 rounded-2xl bg-brand-surface/90 hover:bg-white/[0.06] border border-white/[0.07] cursor-pointer transition-colors space-y-4 animate-blur-fade"
                   >
                     <img
                       src={topResult.kind === 'artist' ? topResult.item.image : topResult.item.cover_url}

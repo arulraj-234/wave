@@ -143,7 +143,7 @@ export function NowPlayingModal() {
             style={{
               boxShadow: '0 25px 60px -15px rgba(var(--kepo-accent), 0.28)',
             }}
-            className="border-beam w-64 h-64 sm:w-80 sm:h-80 rounded-3xl overflow-hidden bg-white/[0.05] border border-white/[0.08]"
+            className="w-64 h-64 sm:w-80 sm:h-80 rounded-3xl overflow-hidden bg-white/[0.05] border border-white/[0.08]"
           >
             <img src={currentTrack.cover_url} alt={currentTrack.title} className="w-full h-full object-cover" />
           </div>
