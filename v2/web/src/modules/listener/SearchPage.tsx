@@ -21,14 +21,14 @@ const TABS: { id: SearchTab; label: string }[] = [
 ];
 
 const BROWSE_CATEGORIES = [
-  { label: 'Bollywood', query: 'bollywood hits', tint: 'rgba(244, 143, 139, 0.16)', border: 'rgba(244, 143, 139, 0.28)' },
-  { label: 'Pop', query: 'top pop hits', tint: 'rgba(125, 211, 252, 0.15)', border: 'rgba(125, 211, 252, 0.28)' },
-  { label: 'Indie', query: 'indian indie', tint: 'rgba(184, 233, 134, 0.15)', border: 'rgba(184, 233, 134, 0.28)' },
-  { label: 'Hip-Hop', query: 'hip hop rap', tint: 'rgba(251, 191, 108, 0.15)', border: 'rgba(251, 191, 108, 0.28)' },
-  { label: 'Lo-Fi & Chill', query: 'lofi chill beats', tint: 'rgba(196, 181, 253, 0.16)', border: 'rgba(196, 181, 253, 0.28)' },
-  { label: 'Punjabi', query: 'punjabi hits', tint: 'rgba(94, 234, 212, 0.15)', border: 'rgba(94, 234, 212, 0.28)' },
-  { label: 'K-Pop', query: 'k-pop hits', tint: 'rgba(251, 113, 133, 0.15)', border: 'rgba(251, 113, 133, 0.28)' },
-  { label: 'Workout', query: 'workout energy', tint: 'rgba(253, 186, 116, 0.15)', border: 'rgba(253, 186, 116, 0.28)' },
+  { label: 'Bollywood', query: 'bollywood hits', tint: 'rgba(225, 29, 72, 0.14)', border: 'rgba(225, 29, 72, 0.28)' },
+  { label: 'Pop', query: 'top pop hits', tint: 'rgba(245, 158, 11, 0.13)', border: 'rgba(245, 158, 11, 0.28)' },
+  { label: 'Indie', query: 'indian indie', tint: 'rgba(16, 185, 129, 0.13)', border: 'rgba(16, 185, 129, 0.28)' },
+  { label: 'Hip-Hop', query: 'hip hop rap', tint: 'rgba(234, 88, 12, 0.14)', border: 'rgba(234, 88, 12, 0.28)' },
+  { label: 'Lo-Fi & Chill', query: 'lofi chill beats', tint: 'rgba(99, 102, 241, 0.14)', border: 'rgba(99, 102, 241, 0.28)' },
+  { label: 'Punjabi', query: 'punjabi hits', tint: 'rgba(217, 119, 6, 0.14)', border: 'rgba(217, 119, 6, 0.28)' },
+  { label: 'K-Pop', query: 'k-pop hits', tint: 'rgba(219, 39, 119, 0.14)', border: 'rgba(219, 39, 119, 0.28)' },
+  { label: 'Workout', query: 'workout energy', tint: 'rgba(14, 165, 233, 0.13)', border: 'rgba(14, 165, 233, 0.28)' },
 ];
 
 const RECENT_KEY = 'kepo_recent_searches';

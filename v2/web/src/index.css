@@ -1,15 +1,14 @@
 @import "tailwindcss";
 
 @theme {
-  --color-brand-dark: #0a0a0a;
-  --color-brand-surface: #141414;
-  --color-brand-primary: #eaeaea;
-  --color-brand-muted: #8a8a93;
-  --color-brand-accent: #ffffff;
+  --color-brand-dark: #09090b;
+  --color-brand-surface: #121215;
+  --color-brand-primary: #f4f4f5;
+  --color-brand-muted: #8e8e98;
+  --color-brand-accent: #f59e0b;
   --color-accent-like: #fb7185;
-  --color-accent-mint: #b8e986;
-  --color-accent-amber: #fbbf24;
-  --color-accent-cyan: #7dd3fc;
+  --color-accent-emerald: #10b981;
+  --color-accent-amber: #f59e0b;
   --font-sans: "Space Grotesk", system-ui, -apple-system, sans-serif;
   --font-mono: "Space Mono", ui-monospace, SFMono-Regular, monospace;
 }
@@ -17,8 +16,10 @@
 @layer base {
   :root {
     color-scheme: dark;
-    /* Dynamic cover-art RGB triplet (defaults to muted sage-mint) */
-    --kepo-accent: 184, 233, 134;
+    /* 10% Intentional Brand Accent: Warm Amber-Gold (#F59E0B) */
+    --kepo-brand: 245, 158, 11;
+    /* Subtle ambient cover-art glow for Now Playing & Top Wash only */
+    --kepo-accent: 245, 158, 11;
   }
 
   body {

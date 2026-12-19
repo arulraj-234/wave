@@ -1,15 +1,14 @@
 /**
- * Extracts a subtle, dark-UI-friendly RGB triplet ("r, g, b") from cover art.
- * Falls back to a deterministic muted palette from the track seed if CORS blocks canvas reads.
+ * Extracts a restrained, dark-UI-harmonized RGB triplet ("r, g, b") from cover art
+ * for ambient background halos only (UI controls stay anchored to Kepo's 60-30-10 Amber palette).
  */
 
-const FALLBACK_PALETTE: [number, number, number][] = [
-  [184, 233, 134], // muted sage-lime
-  [244, 143, 139], // warm dusty coral
-  [125, 211, 252], // soft ice cyan
-  [251, 191, 108], // warm amber
-  [196, 181, 253], // muted lavender
-  [94, 234, 212],  // soft seafoam
+const HARMONIZED_FALLBACKS: [number, number, number][] = [
+  [245, 158, 11], // Warm Amber (Kepo signature)
+  [217, 119, 6],  // Deep Ochre
+  [16, 185, 129], // Signal Emerald
+  [225, 29, 72],  // Deep Crimson
+  [59, 130, 246], // Cobalt
 ];
 
 function hashSeed(seed: string): number {
@@ -21,7 +20,7 @@ function hashSeed(seed: string): number {
 }
 
 export function fallbackAccent(seed: string): string {
-  const [r, g, b] = FALLBACK_PALETTE[hashSeed(seed) % FALLBACK_PALETTE.length];
+  const [r, g, b] = HARMONIZED_FALLBACKS[hashSeed(seed) % HARMONIZED_FALLBACKS.length];
   return `${r}, ${g}, ${b}`;
 }
 
@@ -60,8 +59,7 @@ export async function extractCoverAccent(imageUrl: string, seed: string): Promis
           const min = Math.min(r, g, b);
           const sat = max === 0 ? 0 : (max - min) / max;
           const lum = (r + g + b) / 3;
-          // Prefer mid-bright, moderately saturated pixels
-          if (lum < 25 || lum > 235) continue;
+          if (lum < 30 || lum > 225) continue;
           const w = 0.25 + sat * 2.0;
           rSum += r * w;
           gSum += g * w;
@@ -74,10 +72,9 @@ export async function extractCoverAccent(imageUrl: string, seed: string): Promis
           return;
         }
 
-        // Blend toward soft light so accent stays readable on #0a0a0a without looking neon
-        let r = Math.round((rSum / weightSum) * 0.78 + 235 * 0.22);
-        let g = Math.round((gSum / weightSum) * 0.78 + 235 * 0.22);
-        let b = Math.round((bSum / weightSum) * 0.78 + 235 * 0.22);
+        const r = Math.round((rSum / weightSum) * 0.8 + 245 * 0.2);
+        const g = Math.round((gSum / weightSum) * 0.8 + 158 * 0.2);
+        const b = Math.round((bSum / weightSum) * 0.8 + 11 * 0.2);
         resolve(`${r}, ${g}, ${b}`);
       } catch {
         resolve(fallbackAccent(seed));

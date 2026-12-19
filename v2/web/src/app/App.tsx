@@ -2,6 +2,7 @@ import { Home, Library, LogIn, LogOut, Search, BarChart3 } from 'lucide-react';
 import { BrowserRouter, NavLink, Route, Routes, useNavigate } from 'react-router-dom';
 import { useQueryClient } from '@tanstack/react-query';
 import { AuthCallbackPage, LoginPage, OnboardingPage, RegisterPage } from '../modules/auth/AuthPages';
+import { LandingPage } from '../modules/landing/LandingPage';
 import { AlbumDetailPage, ArtistDetailPage, PlaylistDetailPage } from '../modules/listener/DetailPages';
 import { HomePage } from '../modules/listener/HomePage';
 import { LibraryPage } from '../modules/listener/LibraryPage';
@@ -35,10 +36,10 @@ function ShellLayout({ children }: { children: React.ReactNode }) {
     <div className="min-h-screen flex bg-brand-dark text-brand-primary">
       {/* Desktop Sidebar */}
       <aside className="hidden md:flex w-56 shrink-0 flex-col gap-2 p-4 border-r border-white/[0.06] sticky top-0 h-screen">
-        <NavLink to="/" end className="px-3 py-1 mb-1 inline-flex items-center">
+        <NavLink to="/discover" className="px-3 py-1 mb-1 inline-flex items-center">
           <img src="/kepo-logo-light.png" alt="Kepo" className="h-9 w-auto object-contain select-none" />
         </NavLink>
-        <NavLink to="/" end className={navClass}>
+        <NavLink to="/discover" className={navClass}>
           <Home className="w-4 h-4" /> Discover
         </NavLink>
         <NavLink to="/search" className={navClass}>
@@ -68,7 +69,7 @@ function ShellLayout({ children }: { children: React.ReactNode }) {
       {/* Main Content with subtle cover-art top wash */}
       <main className="flex-1 min-w-0 kepo-top-wash px-4 md:px-8 pt-5 md:pt-6 pb-36 md:pb-24">
         <div className="md:hidden flex items-center justify-between mb-5">
-          <NavLink to="/" end className="inline-flex items-center">
+          <NavLink to="/discover" className="inline-flex items-center">
             <img src="/kepo-logo-light.png" alt="Kepo" className="h-8 w-auto object-contain select-none" />
           </NavLink>
           {loggedIn ? (
@@ -92,7 +93,7 @@ function ShellLayout({ children }: { children: React.ReactNode }) {
 
       {/* Mobile Floating Dock Nav */}
       <nav className="md:hidden fixed bottom-2.5 left-4 right-4 z-30 h-14 rounded-full bg-brand-surface/90 backdrop-blur-xl border border-white/[0.1] shadow-2xl flex items-center justify-around px-3">
-        <NavLink to="/" end className={mobileNavClass}>
+        <NavLink to="/discover" className={mobileNavClass}>
           {({ isActive }) => (
             <span className="flex flex-col items-center gap-0.5">
               <Home
@@ -139,6 +140,14 @@ function ShellLayout({ children }: { children: React.ReactNode }) {
   );
 }
 
+function RootEntry() {
+  return getToken() ? (
+    <ShellLayout><HomePage /></ShellLayout>
+  ) : (
+    <LandingPage />
+  );
+}
+
 export function App() {
   return (
     <PlayerProvider>
@@ -148,7 +157,8 @@ export function App() {
           <Route path="/register" element={<RegisterPage />} />
           <Route path="/auth/callback" element={<AuthCallbackPage />} />
           <Route path="/onboarding" element={<OnboardingPage />} />
-          <Route path="/" element={<ShellLayout><HomePage /></ShellLayout>} />
+          <Route path="/" element={<RootEntry />} />
+          <Route path="/discover" element={<ShellLayout><HomePage /></ShellLayout>} />
           <Route path="/search" element={<ShellLayout><SearchPage /></ShellLayout>} />
           <Route path="/library" element={<ShellLayout><LibraryPage /></ShellLayout>} />
           <Route path="/stats" element={<ShellLayout><StatsPage /></ShellLayout>} />
