@@ -1447,10 +1447,9 @@ public class FolderSyncEngine {
                 Process.setThreadPriority(Process.THREAD_PRIORITY_BACKGROUND);
             } catch (Exception ignored) {
             }
-            // Only fully defer during Power Saver when user opted into Gentle Mode or on metered cellular.
-            // On unmetered Wi-Fi with battery-optimization bypass enabled, throttle gently instead of stalling.
-            if (health.powerSaveMode && (store.isGentleMode() || !health.isUnmetered)) {
-                result.summary = "Deferred while device Power Saver is active";
+            // Throttle gently during Power Saver instead of stalling sync indefinitely.
+            if (health.powerSaveMode && store.isGentleMode()) {
+                result.summary = "Deferred while Gentle Mode + Power Saver are active";
                 result.retryRecommended = true;
                 store.setLastSync(nowIso(), "deferred_power_saver");
                 sendHeartbeat(context, store, "deferred_power_saver", "Power Saver active", false);
@@ -1738,7 +1737,7 @@ public class FolderSyncEngine {
         if (authExpired.get()) status = "auth_expired";
         else if (bufferFull.get()) status = "server_buffer_full";
         else if (result.failed > 0) status = "partial_error";
-        else if (batchCapped.get()) status = "throttled_batch";
+        else if (batchCapped.get() || remaining > 0) status = "throttled_batch";
         else status = "success";
 
         result.summary = "Uploaded " + result.uploaded + ", skipped " + result.skipped + ", failed " + result.failed

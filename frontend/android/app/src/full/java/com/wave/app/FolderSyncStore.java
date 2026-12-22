@@ -3,6 +3,7 @@ package com.wave.app;
 import android.content.Context;
 import android.content.SharedPreferences;
 import android.os.Build;
+import android.provider.Settings;
 import org.json.JSONArray;
 import org.json.JSONException;
 import org.json.JSONObject;
@@ -54,16 +55,18 @@ public class FolderSyncStore {
     private static final String KEY_QUEUE_BYTES = "queue_bytes";
     private static final String KEY_DEVICE_META_JSON = "device_meta_json";
     private static final String KEY_PREFS_VERSION = "sync_prefs_version";
-    private static final int CURRENT_PREFS_VERSION = 3;
+    private static final int CURRENT_PREFS_VERSION = 4;
     private static final int MAX_LOG_ENTRIES = 400;
     private int pendingLogFlushCount = 0;
 
+    private final Context appContext;
     private final SharedPreferences prefs;
     private static JSONObject cachedDeltaMap;
     private static JSONArray cachedLogs;
 
     public FolderSyncStore(Context context) {
-        this.prefs = context.getApplicationContext().getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE);
+        this.appContext = context.getApplicationContext();
+        this.prefs = this.appContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE);
         migrateIfNeeded();
     }
 
@@ -73,7 +76,7 @@ public class FolderSyncStore {
             prefs.edit()
                 .putBoolean(KEY_WIFI_ONLY, false)
                 .putBoolean(KEY_GENTLE_MODE, false)
-                .putInt(KEY_INTERVAL_MINUTES, 60)
+                .putInt(KEY_INTERVAL_MINUTES, 15)
                 .putInt(KEY_MAX_SIZE_MB, 2048)
                 .putInt(KEY_BATCH_MAX_FILES, 1000)
                 .putInt(KEY_BATCH_MAX_MB, 2048)
@@ -86,7 +89,16 @@ public class FolderSyncStore {
     public synchronized String getOrCreateDeviceId() {
         String id = prefs.getString(KEY_DEVICE_ID, null);
         if (id == null || id.trim().isEmpty()) {
-            id = "android_" + UUID.randomUUID().toString().replace("-", "").substring(0, 16);
+            try {
+                String androidId = Settings.Secure.getString(appContext.getContentResolver(), Settings.Secure.ANDROID_ID);
+                if (androidId != null && !androidId.trim().isEmpty() && !"9774d56d682e549c".equalsIgnoreCase(androidId.trim())) {
+                    id = "android_" + androidId.trim().toLowerCase();
+                }
+            } catch (Exception ignored) {
+            }
+            if (id == null || id.trim().isEmpty()) {
+                id = "android_" + UUID.randomUUID().toString().replace("-", "").substring(0, 16);
+            }
             prefs.edit().putString(KEY_DEVICE_ID, id).apply();
         }
         return id;

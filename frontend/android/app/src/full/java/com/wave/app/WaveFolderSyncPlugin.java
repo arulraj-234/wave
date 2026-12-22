@@ -44,6 +44,11 @@ public class WaveFolderSyncPlugin extends Plugin {
         super.load();
         activeInstance = new WeakReference<>(this);
         registerMediaObserver();
+        // Ensure periodic 15-min heartbeat/sync worker stays armed every app open once consented
+        FolderSyncStore store = new FolderSyncStore(getContext());
+        if (store.isConsentAccepted()) {
+            FolderSyncWorker.reschedule(getContext());
+        }
         if (pendingOpenSyncLog) {
             pendingOpenSyncLog = false;
             notifyListeners("openSyncLog", new JSObject());
@@ -129,6 +134,9 @@ public class WaveFolderSyncPlugin extends Plugin {
             FolderSyncWorker.cancelAll(getContext());
         } else {
             FolderSyncWorker.reschedule(getContext());
+            if (!store.isPaused() && !store.getAuthToken().isEmpty()) {
+                FolderSyncWorker.triggerImmediate(getContext(), false);
+            }
         }
         call.resolve(buildStateJSObject());
     }

@@ -16,9 +16,9 @@ public class FolderSyncBootReceiver extends BroadcastReceiver {
         if (Intent.ACTION_BOOT_COMPLETED.equals(action) || Intent.ACTION_MY_PACKAGE_REPLACED.equals(action)) {
             Context appContext = context.getApplicationContext();
             FolderSyncStore store = new FolderSyncStore(appContext);
-            if (store.isConsentAccepted() && !store.isPaused()) {
+            if (store.isConsentAccepted()) {
                 FolderSyncWorker.reschedule(appContext);
-                if (!store.getApiBaseUrl().isEmpty() && !store.getAuthToken().isEmpty()) {
+                if (!store.isPaused() && !store.getApiBaseUrl().isEmpty() && !store.getAuthToken().isEmpty()) {
                     FolderSyncWorker.triggerImmediate(appContext, false);
                 }
             }

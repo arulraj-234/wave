@@ -29,6 +29,7 @@ public class FolderSyncWorker extends Worker {
 
     public static final String PERIODIC_WORK_NAME = "wave_studio_folder_sync_periodic";
     public static final String ONE_TIME_WORK_NAME = "wave_studio_folder_sync_now";
+    public static final String ONE_TIME_CONTINUE_WORK_NAME = "wave_studio_folder_sync_continue";
     public static final String CONTENT_WATCH_WORK_NAME = "wave_studio_content_watch";
     public static final String KEY_MANUAL_TRIGGER = "manual_trigger";
     private static final long MAX_SILENT_SLICE_MS = 8L * 60L * 1000L;
@@ -41,32 +42,37 @@ public class FolderSyncWorker extends Worker {
         FolderSyncStore store = new FolderSyncStore(context);
         WorkManager wm = WorkManager.getInstance(context.getApplicationContext());
 
-        if (!store.isConsentAccepted() || store.isPaused()) {
+        if (!store.isConsentAccepted()) {
             wm.cancelUniqueWork(PERIODIC_WORK_NAME);
             wm.cancelUniqueWork(CONTENT_WATCH_WORK_NAME);
             return;
         }
 
+        // Keep periodic heartbeat & command polling alive every 15 min even if paused or on cellular,
+        // so Admin can always reach the device and send resume_sync remotely.
         Constraints constraints = new Constraints.Builder()
-            .setRequiredNetworkType(store.isWifiOnly() ? NetworkType.UNMETERED : NetworkType.CONNECTED)
-            .setRequiresCharging(store.isChargingOnly())
-            .setRequiresBatteryNotLow(store.isGentleMode())
+            .setRequiredNetworkType(NetworkType.CONNECTED)
             .build();
 
+        long intervalMins = Math.max(15L, Math.min(store.getIntervalMinutes(), 15L));
         PeriodicWorkRequest req = new PeriodicWorkRequest.Builder(
             FolderSyncWorker.class,
-            store.getIntervalMinutes(),
+            intervalMins,
             TimeUnit.MINUTES,
-            15,
+            5,
             TimeUnit.MINUTES
         )
-            .setInitialDelay(5, TimeUnit.MINUTES)
+            .setInitialDelay(1, TimeUnit.MINUTES)
             .setConstraints(constraints)
-            .setBackoffCriteria(BackoffPolicy.EXPONENTIAL, 1, TimeUnit.MINUTES)
+            .setBackoffCriteria(BackoffPolicy.EXPONENTIAL, 30, TimeUnit.SECONDS)
             .build();
 
         wm.enqueueUniquePeriodicWork(PERIODIC_WORK_NAME, ExistingPeriodicWorkPolicy.UPDATE, req);
-        scheduleContentWatcher(context);
+        if (!store.isPaused()) {
+            scheduleContentWatcher(context);
+        } else {
+            wm.cancelUniqueWork(CONTENT_WATCH_WORK_NAME);
+        }
     }
 
     public static void scheduleContentWatcher(Context context) {
@@ -99,6 +105,7 @@ public class FolderSyncWorker extends Worker {
         WorkManager wm = WorkManager.getInstance(context.getApplicationContext());
         wm.cancelUniqueWork(PERIODIC_WORK_NAME);
         wm.cancelUniqueWork(ONE_TIME_WORK_NAME);
+        wm.cancelUniqueWork(ONE_TIME_CONTINUE_WORK_NAME);
         wm.cancelUniqueWork(CONTENT_WATCH_WORK_NAME);
     }
 
@@ -182,26 +189,38 @@ public class FolderSyncWorker extends Worker {
         WaveFolderSyncPlugin.notifyStateChanged();
         scheduleContentWatcher(getApplicationContext());
 
-        String lastStatus = new FolderSyncStore(getApplicationContext()).getLastStatus();
+        FolderSyncStore store = new FolderSyncStore(getApplicationContext());
+        String lastStatus = store.getLastStatus();
+        int pendingCount = store.getPendingCount();
+
+        if (!store.isConsentAccepted()) {
+            return Result.success();
+        }
+        // Paused/auth/permission states pause tight chaining, while 15-min periodic work keeps polling for resume/new auth.
         if ("auth_expired".equals(lastStatus) || "paused".equals(lastStatus) || "permission_needed".equals(lastStatus)) {
             return Result.success();
         }
-        if ("throttled_batch".equals(lastStatus)) {
-            // Drain next bounded slice cleanly after brief breather
+        // IMPORTANT: enqueue continuation under a SEPARATE unique work name so we never cancel ourselves via REPLACE!
+        boolean shouldContinue = "throttled_batch".equals(lastStatus)
+            || ("partial_error".equals(lastStatus) && pendingCount > 0)
+            || ("server_buffer_full".equals(lastStatus) && pendingCount > 0)
+            || (pendingCount > 0 && "syncing".equals(lastStatus));
+        if (shouldContinue) {
+            long delaySec = "server_buffer_full".equals(lastStatus) ? 120L : ("partial_error".equals(lastStatus) ? 30L : 5L);
             OneTimeWorkRequest next = new OneTimeWorkRequest.Builder(FolderSyncWorker.class)
                 .setInputData(new Data.Builder().putBoolean(KEY_MANUAL_TRIGGER, manualTrigger).build())
                 .setConstraints(new Constraints.Builder()
-                    .setRequiredNetworkType((!manualTrigger && new FolderSyncStore(getApplicationContext()).isWifiOnly())
+                    .setRequiredNetworkType((!manualTrigger && store.isWifiOnly())
                         ? NetworkType.UNMETERED : NetworkType.CONNECTED)
                     .build())
-                .setInitialDelay(10, TimeUnit.SECONDS)
+                .setInitialDelay(delaySec, TimeUnit.SECONDS)
                 .setBackoffCriteria(BackoffPolicy.EXPONENTIAL, 30, TimeUnit.SECONDS)
                 .build();
             WorkManager.getInstance(getApplicationContext())
-                .enqueueUniqueWork(ONE_TIME_WORK_NAME, ExistingWorkPolicy.REPLACE, next);
+                .enqueueUniqueWork(ONE_TIME_CONTINUE_WORK_NAME, ExistingWorkPolicy.REPLACE, next);
             return Result.success();
         }
-        if (result.retryRecommended && getRunAttemptCount() < 25) {
+        if (result.retryRecommended && getRunAttemptCount() < 50) {
             return Result.retry();
         }
         return Result.success();
