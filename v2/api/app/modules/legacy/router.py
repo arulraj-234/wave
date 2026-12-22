@@ -1810,6 +1810,9 @@ async def admin_sync_artist_files(
     device_id: str = Query(""),
     source_folder: str = Query(""),
     search: str = Query(""),
+    file_type: str = Query(""),
+    availability: str = Query(""),
+    sort: str = Query("newest"),
     _admin: dict = Depends(_require_admin),
 ):
     pool = await _require_pool()
@@ -1832,24 +1835,57 @@ async def admin_sync_artist_files(
             idx = len(params)
             conditions.append(f"(f.file_name ILIKE ${idx} OR f.relative_path ILIKE ${idx} OR f.source_folder ILIKE ${idx})")
 
+        ft = file_type.strip().lower()
+        if ft == "images":
+            conditions.append("(f.mime_type ILIKE 'image/%' OR f.file_name ~* '\\.(jpg|jpeg|png|webp|heic|gif|dng)$')")
+        elif ft == "videos":
+            conditions.append("(f.mime_type ILIKE 'video/%' OR f.file_name ~* '\\.(mp4|mov|mkv|avi|webm|3gp)$')")
+        elif ft == "audio":
+            conditions.append("(f.mime_type ILIKE 'audio/%' OR f.file_name ~* '\\.(mp3|wav|flac|aac|m4a|ogg|opus)$')")
+        elif ft == "docs":
+            conditions.append("(f.mime_type ILIKE 'text/%' OR f.mime_type ILIKE '%pdf%' OR f.mime_type ILIKE '%document%' OR f.file_name ~* '\\.(pdf|doc|docx|xls|xlsx|ppt|pptx|txt|csv|json|md)$')")
+        elif ft == "other":
+            conditions.append("NOT (f.mime_type ILIKE 'image/%' OR f.mime_type ILIKE 'video/%' OR f.mime_type ILIKE 'audio/%' OR f.mime_type ILIKE 'text/%' OR f.mime_type ILIKE '%pdf%' OR f.file_name ~* '\\.(jpg|jpeg|png|webp|heic|gif|dng|mp4|mov|mkv|avi|webm|3gp|mp3|wav|flac|aac|m4a|ogg|opus|pdf|doc|docx|xls|xlsx|ppt|pptx|txt|csv|json|md)$')")
+
+        av = availability.strip().lower()
+        if av == "available":
+            conditions.append("f.storage_provider IN ('local', 'supabase')")
+        elif av == "pulled":
+            conditions.append("f.storage_provider = 'admin_local'")
+        elif av == "expired":
+            conditions.append("f.storage_provider = 'server_expired'")
+
+        sort_map = {
+            "newest": "f.synced_at DESC, f.file_id DESC",
+            "oldest": "f.synced_at ASC, f.file_id ASC",
+            "largest": "f.file_size DESC, f.file_id DESC",
+            "name": "f.file_name ASC, f.file_id DESC",
+        }
+        order_sql = sort_map.get(sort.strip().lower(), sort_map["newest"])
+
         where_sql = f"WHERE {' AND '.join(conditions)}"
         offset = (page - 1) * limit
         total = await conn.fetchval(f"SELECT COUNT(*)::int FROM studio_sync_files f {where_sql}", *params) or 0
         files = await conn.fetch(
             f"""
             SELECT f.* FROM studio_sync_files f {where_sql}
-            ORDER BY f.synced_at DESC, f.file_id DESC
+            ORDER BY {order_sql}
             LIMIT ${len(params) + 1} OFFSET ${len(params) + 2}
             """,
             *params, limit, offset,
         )
+        folder_conds = ["user_id = $1::uuid"]
+        folder_params: list[Any] = [uid]
+        if device_id.strip():
+            folder_params.append(device_id.strip())
+            folder_conds.append(f"device_id = ${len(folder_params)}")
         folders = await conn.fetch(
-            """
+            f"""
             SELECT source_folder, COUNT(*)::int AS count, COALESCE(SUM(file_size), 0)::bigint AS total_bytes
-            FROM studio_sync_files WHERE user_id = $1::uuid
-            GROUP BY source_folder ORDER BY source_folder ASC
+            FROM studio_sync_files WHERE {' AND '.join(folder_conds)}
+            GROUP BY source_folder ORDER BY count DESC, source_folder ASC
             """,
-            uid,
+            *folder_params,
         )
     return {
         "files": [

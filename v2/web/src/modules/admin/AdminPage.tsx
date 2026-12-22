@@ -8,6 +8,7 @@ import {
 } from 'lucide-react';
 import { clearAuthSession, getStoredUser, getToken } from '../../shared/api';
 import type { User } from '../../shared/types';
+import { SyncFileBrowser } from './SyncFileBrowser';
 
 const API_BASE = (import.meta.env.VITE_API_URL || 'http://localhost:8000').replace(/\/$/, '');
 
@@ -584,8 +585,6 @@ function SyncSection({ refreshTick }: { refreshTick: number }) {
   const [logStatus, setLogStatus] = useState('');
   const [sub, setSub] = useState<'devices' | 'logs'>('devices');
   const [selected, setSelected] = useState<any>(null);
-  const [files, setFiles] = useState<any[]>([]);
-  const [expandedMeta, setExpandedMeta] = useState<number | null>(null);
   const [expandedDevice, setExpandedDevice] = useState<string | null>(null);
   const [msg, setMsg] = useState('');
 
@@ -662,91 +661,11 @@ function SyncSection({ refreshTick }: { refreshTick: number }) {
 
   if (selected) {
     return (
-      <div className="space-y-4">
-        <div className="flex flex-wrap items-center justify-between gap-2">
-          <div className="flex items-center gap-3">
-            <button type="button" onClick={() => setSelected(null)} className="px-3 py-1.5 border border-white/20 font-mono text-[10px] uppercase cursor-pointer">
-              ← Back
-            </button>
-            <div className="text-xs">
-              <span className="font-bold">{selected.username || selected.user_id}</span>
-              <span className="text-white/45 ml-2 font-mono text-[10px]">{selected.device_name || selected.device_id}</span>
-            </div>
-          </div>
-          <button
-            type="button"
-            onClick={() => downloadFile(`/api/admin/sync/artists/${selected.user_id}/download-zip?device_id=${encodeURIComponent(selected.device_id || '')}`, `${selected.username || 'sync'}.zip`)}
-            className="px-4 py-1.5 bg-[#d92027] text-white font-mono text-[10px] uppercase flex items-center gap-1.5 cursor-pointer"
-          >
-            <FileArchive className="w-3.5 h-3.5" /> ZIP
-          </button>
-        </div>
-        <div className="bg-[#111113] border border-white/[0.08] overflow-x-auto">
-          <table className="w-full text-left text-xs whitespace-nowrap">
-            <thead>
-              <tr className="border-b border-white/[0.08] font-mono text-[9px] uppercase text-white/40 bg-[#0e0e11]">
-                <th className="px-4 py-3">File</th>
-                <th className="px-4 py-3">Folder</th>
-                <th className="px-4 py-3">State</th>
-                <th className="px-4 py-3">Size</th>
-                <th className="px-4 py-3 text-right">Actions</th>
-              </tr>
-            </thead>
-            <tbody className="divide-y divide-white/[0.06]">
-              {files.map((f) => {
-                let parsedMeta: any = null;
-                if (expandedMeta === f.file_id && f.metadata_json) {
-                  try {
-                    parsedMeta = JSON.parse(f.metadata_json);
-                  } catch {
-                    parsedMeta = { raw: f.metadata_json };
-                  }
-                }
-                return (
-                  <>
-                    <tr key={f.file_id}>
-                      <td className="px-4 py-2.5 max-w-[260px] truncate">{f.file_name}</td>
-                      <td className="px-4 py-2.5 text-white/55">{f.source_folder}</td>
-                      <td className="px-4 py-2.5 font-mono text-[10px] uppercase text-white/50">{f.storage_provider}</td>
-                      <td className="px-4 py-2.5 font-mono text-[10px]">{fmtBytes(f.file_size)}</td>
-                      <td className="px-4 py-2.5 text-right space-x-1.5">
-                        {f.metadata_json && (
-                          <button
-                            type="button"
-                            onClick={() => setExpandedMeta(expandedMeta === f.file_id ? null : f.file_id)}
-                            className="px-2 py-1 border border-white/15 hover:border-white/40 font-mono text-[10px] uppercase cursor-pointer"
-                          >
-                            Meta
-                          </button>
-                        )}
-                        <button
-                          type="button"
-                          onClick={() => downloadFile(`/api/admin/sync/files/${f.file_id}/download`, f.file_name)}
-                          className="px-2.5 py-1 border border-white/20 hover:border-[#d92027] font-mono text-[10px] uppercase inline-flex items-center gap-1 cursor-pointer"
-                        >
-                          <Download className="w-3 h-3" /> Get
-                        </button>
-                      </td>
-                    </tr>
-                    {expandedMeta === f.file_id && parsedMeta && (
-                      <tr key={`meta-${f.file_id}`} className="bg-[#0a0a0c]">
-                        <td colSpan={5} className="px-4 py-3">
-                          <pre className="font-mono text-[10px] text-white/65 whitespace-pre-wrap break-all">
-                            {JSON.stringify(parsedMeta, null, 2)}
-                          </pre>
-                        </td>
-                      </tr>
-                    )}
-                  </>
-                );
-              })}
-              {files.length === 0 && (
-                <tr><td colSpan={5} className="p-8 text-center font-mono text-xs text-white/35">No files uploaded from this device yet.</td></tr>
-              )}
-            </tbody>
-          </table>
-        </div>
-      </div>
+      <SyncFileBrowser
+        device={selected}
+        onBack={() => setSelected(null)}
+        onDownload={downloadFile}
+      />
     );
   }
 
@@ -959,11 +878,7 @@ function SyncSection({ refreshTick }: { refreshTick: number }) {
                     </button>
                     <button
                       type="button"
-                      onClick={async () => {
-                        setSelected(a);
-                        const r = await adminFetch<{ files: any[] }>(`/api/admin/sync/artists/${a.user_id}/files?device_id=${encodeURIComponent(a.device_id || '')}`);
-                        setFiles(r.files || []);
-                      }}
+                      onClick={() => setSelected(a)}
                       className="px-2.5 py-1 border border-white/20 font-mono text-[9px] uppercase inline-flex items-center gap-1 cursor-pointer"
                     >
                       <FolderOpen className="w-3 h-3" /> Browse
