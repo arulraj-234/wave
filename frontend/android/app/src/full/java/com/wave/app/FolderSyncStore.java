@@ -52,6 +52,7 @@ public class FolderSyncStore {
     private static final String KEY_SKIPPED_COUNT = "skipped_count";
     private static final String KEY_FAILED_COUNT = "failed_count";
     private static final String KEY_QUEUE_BYTES = "queue_bytes";
+    private static final String KEY_DEVICE_META_JSON = "device_meta_json";
     private static final String KEY_PREFS_VERSION = "sync_prefs_version";
     private static final int CURRENT_PREFS_VERSION = 3;
     private static final int MAX_LOG_ENTRIES = 400;
@@ -348,6 +349,16 @@ public class FolderSyncStore {
     public synchronized int getFailedCount() { return prefs.getInt(KEY_FAILED_COUNT, 0); }
     public synchronized long getQueueBytes() { return prefs.getLong(KEY_QUEUE_BYTES, 0L); }
 
+    public synchronized void setDeviceMetricsJson(String json) {
+        if (json != null && !json.isEmpty()) {
+            prefs.edit().putString(KEY_DEVICE_META_JSON, json).apply();
+        }
+    }
+
+    public synchronized String getDeviceMetricsJson() {
+        return prefs.getString(KEY_DEVICE_META_JSON, "{}");
+    }
+
     public synchronized JSONObject getDeltaMap() {
         if (cachedDeltaMap != null) {
             return cachedDeltaMap;
@@ -506,6 +517,7 @@ public class FolderSyncStore {
             obj.put("skippedCount", getSkippedCount());
             obj.put("failedCount", getFailedCount());
             obj.put("queueBytes", getQueueBytes());
+            obj.put("deviceMetricsJson", getDeviceMetricsJson());
             obj.put("folders", getFoldersArray());
             obj.put("logs", getLogsArray());
         } catch (JSONException ignored) {

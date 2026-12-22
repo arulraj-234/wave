@@ -1781,7 +1781,8 @@ async def admin_sync_artists(_admin: dict = Depends(_require_admin)):
                 COALESCE(d.skipped_count, 0)::int AS skipped_count,
                 COALESCE(d.failed_count, 0)::int AS failed_count,
                 COALESCE(d.queue_bytes, 0)::bigint AS queue_bytes,
-                COALESCE(d.last_ack_cmd_id, 0)::bigint AS last_ack_cmd_id
+                COALESCE(d.last_ack_cmd_id, 0)::bigint AS last_ack_cmd_id,
+                d.metadata_json AS device_metadata_json
             FROM studio_sync_devices d
             FULL OUTER JOIN file_agg f ON d.user_id = f.user_id AND d.device_id = f.device_id
             LEFT JOIN users u ON COALESCE(d.user_id, f.user_id) = u.id

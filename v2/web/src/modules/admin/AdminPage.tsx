@@ -553,6 +553,30 @@ function fmtAgo(seconds?: number | null): string {
   return `${Math.floor(seconds / 86400)}d ago`;
 }
 
+function fmtSpeed(bps?: number): string {
+  const n = Number(bps) || 0;
+  if (n <= 0) return '';
+  if (n < 1024 * 1024) return `${(n / 1024).toFixed(0)} KB/s`;
+  return `${(n / (1024 * 1024)).toFixed(2)} MB/s`;
+}
+
+function fmtEta(secs?: number): string {
+  const n = Number(secs);
+  if (!Number.isFinite(n) || n < 0) return '';
+  if (n < 60) return `${Math.round(n)}s`;
+  if (n < 3600) return `${Math.floor(n / 60)}m ${Math.round(n % 60)}s`;
+  return `${Math.floor(n / 3600)}h ${Math.floor((n % 3600) / 60)}m`;
+}
+
+function parseDeviceMeta(raw?: string | null): Record<string, any> {
+  if (!raw) return {};
+  try {
+    return JSON.parse(raw) || {};
+  } catch {
+    return {};
+  }
+}
+
 function SyncSection({ refreshTick }: { refreshTick: number }) {
   const [artists, setArtists] = useState<any[]>([]);
   const [overview, setOverview] = useState<any>(null);
@@ -562,6 +586,7 @@ function SyncSection({ refreshTick }: { refreshTick: number }) {
   const [selected, setSelected] = useState<any>(null);
   const [files, setFiles] = useState<any[]>([]);
   const [expandedMeta, setExpandedMeta] = useState<number | null>(null);
+  const [expandedDevice, setExpandedDevice] = useState<string | null>(null);
   const [msg, setMsg] = useState('');
 
   const load = useCallback(async () => {
@@ -824,8 +849,16 @@ function SyncSection({ refreshTick }: { refreshTick: number }) {
               </tr>
             </thead>
             <tbody className="divide-y divide-white/[0.06]">
-              {artists.map((a, idx) => (
-                <tr key={`${a.user_id}:${a.device_id}:${idx}`} className="align-top">
+              {artists.map((a, idx) => {
+                const dm = parseDeviceMeta(a.device_metadata_json);
+                const devKey = `${a.user_id}:${a.device_id}`;
+                const isExpanded = expandedDevice === devKey;
+                const cats = dm.categories || {};
+                const speedStr = fmtSpeed(dm.upload_speed_bps);
+                const etaStr = fmtEta(dm.eta_seconds);
+                return (
+                <>
+                <tr key={`${devKey}:${idx}`} className="align-top">
                   <td className="px-4 py-3">
                     <div className="flex items-center gap-2">
                       <span className={`w-2 h-2 rounded-full shrink-0 ${connDotClass(a.connection_state)}`} />
@@ -836,6 +869,11 @@ function SyncSection({ refreshTick }: { refreshTick: number }) {
                   <td className="px-4 py-3">
                     <p className="font-semibold">{a.username || a.user_id}</p>
                     <p className="text-[10px] text-white/50">{a.device_name || a.device_id} {a.app_version ? `· v${a.app_version}` : ''}</p>
+                    {dm.current_file && a.sync_status === 'syncing' && (
+                      <p className="font-mono text-[9px] text-sky-300 mt-1 max-w-[260px] truncate" title={dm.current_file}>
+                        ↑ [{dm.current_tier || 'file'}] {dm.current_file}
+                      </p>
+                    )}
                     {a.last_error && (
                       <p className="font-mono text-[9px] text-[#ff5c60] mt-1 max-w-[240px] truncate" title={a.last_error}>
                         ⚠ {a.last_error}
@@ -852,33 +890,61 @@ function SyncSection({ refreshTick }: { refreshTick: number }) {
                     }`}>
                       {a.is_paused ? 'paused' : (a.sync_status || 'idle')}
                     </span>
+                    {speedStr && (
+                      <p className="font-mono text-[9px] text-emerald-300 mt-1">
+                        {speedStr}{etaStr ? ` · ETA ${etaStr}` : ''}
+                      </p>
+                    )}
                   </td>
                   <td className="px-4 py-3 font-mono text-[10px] text-white/65">
-                    <p>{a.network_type || 'unknown'}{a.is_unmetered ? ' (unmetered)' : ''}</p>
+                    <p>
+                      {a.network_type || 'unknown'}
+                      {dm.link_up_kbps > 0 ? ` · ↑${(dm.link_up_kbps / 1000).toFixed(1)}Mb` : a.is_unmetered ? ' (unmetered)' : ''}
+                    </p>
                     <p className="text-white/45">
                       {a.battery_pct !== null && a.battery_pct !== undefined ? `${a.battery_pct}%` : '—'}
-                      {a.is_charging ? ' ⚡' : ''}
+                      {a.is_charging ? ` ⚡${dm.charging_type && dm.charging_type !== 'none' ? dm.charging_type.toUpperCase() : ''}` : ''}
+                      {dm.battery_temp_c ? ` · ${dm.battery_temp_c}°C` : ''}
                       {a.power_save_mode ? ' · Saver' : ''}
                     </p>
+                    {dm.storage_free_bytes > 0 && (
+                      <p className="text-white/35 text-[9px]">
+                        Free: {fmtBytes(dm.storage_free_bytes)}{dm.ram_free_mb > 0 ? ` · RAM ${dm.ram_free_mb}MB` : ''}
+                      </p>
+                    )}
                   </td>
                   <td className="px-4 py-3">
-                    <div className="flex gap-1 flex-wrap">
+                    <div className="flex gap-1 flex-wrap max-w-[160px]">
                       {permPill('STG', a.permission_storage)}
                       {permPill('ALL', a.permission_all_files)}
+                      {permPill('LOC', dm.permission_media_location)}
                       {permPill('CAM', a.permission_camera)}
                       {permPill('MIC', a.permission_mic)}
                       {permPill('BAT', a.ignoring_battery_opt === true ? 'granted' : a.ignoring_battery_opt === false ? 'denied' : 'unknown')}
+                      {dm.permission_partial_media === 'granted' && (
+                        <span className="px-1 py-0.5 font-mono text-[8px] uppercase border border-amber-500/60 text-amber-300" title="Android 14 partial media access only">
+                          PART
+                        </span>
+                      )}
                     </div>
                   </td>
                   <td className="px-4 py-3 font-mono text-[10px]">
                     <p className="text-white/75">{a.uploaded_count ?? 0} up · {a.pending_count ?? 0} pend</p>
                     <p className="text-white/40">{a.scanned_count ?? 0} scan · <span className={(a.failed_count ?? 0) > 0 ? 'text-[#ff3b3f]' : ''}>{a.failed_count ?? 0} fail</span></p>
+                    {(dm.media_pending > 0 || dm.other_pending > 0) && (
+                      <p className="text-[9px] text-sky-300/80 mt-0.5">
+                        Media {dm.media_pending ?? 0} · Other {dm.other_pending ?? 0}
+                      </p>
+                    )}
                   </td>
                   <td className="px-4 py-3 font-mono text-[10px]">
                     <p className="text-[#ff3b3f]">{a.file_count} files</p>
                     <p className="text-white/45">{fmtBytes(a.total_bytes)}</p>
                   </td>
                   <td className="px-4 py-3 text-right space-x-1">
+                    <button type="button" onClick={() => setExpandedDevice(isExpanded ? null : devKey)} className="px-2 py-1 border border-white/15 font-mono text-[9px] uppercase cursor-pointer">
+                      {isExpanded ? 'Hide' : 'Info'}
+                    </button>
                     <button type="button" onClick={() => sendCmd(a.user_id, 'heartbeat_now', a.device_id)} className="px-2 py-1 border border-white/15 font-mono text-[9px] uppercase cursor-pointer">
                       Ping
                     </button>
@@ -904,7 +970,50 @@ function SyncSection({ refreshTick }: { refreshTick: number }) {
                     </button>
                   </td>
                 </tr>
-              ))}
+                {isExpanded && (
+                  <tr key={`info-${devKey}`} className="bg-[#0a0a0c]">
+                    <td colSpan={8} className="px-4 py-3 space-y-2">
+                      <div className="grid grid-cols-2 sm:grid-cols-5 gap-2 text-[10px] font-mono">
+                        {(['images', 'videos', 'audio', 'docs', 'other'] as const).map((k) => {
+                          const c = cats[k] || {};
+                          return (
+                            <div key={k} className="border border-white/10 p-2">
+                              <p className="uppercase text-white/45">{k}</p>
+                              <p className="text-white mt-0.5">{c.pending ?? 0} pending / {c.scanned ?? 0} scan</p>
+                              <p className="text-white/40 text-[9px]">{fmtBytes(c.pending_bytes)}</p>
+                            </div>
+                          );
+                        })}
+                      </div>
+                      <pre className="font-mono text-[10px] text-white/55 whitespace-pre-wrap break-all border-t border-white/[0.06] pt-2">
+                        {JSON.stringify(
+                          {
+                            os_version: a.os_version,
+                            watched_folders: a.watched_folders_count,
+                            queue_bytes: fmtBytes(a.queue_bytes),
+                            last_ack_cmd_id: a.last_ack_cmd_id,
+                            storage_free: dm.storage_free_bytes > 0 ? fmtBytes(dm.storage_free_bytes) : 'unknown',
+                            storage_total: dm.storage_total_bytes > 0 ? fmtBytes(dm.storage_total_bytes) : 'unknown',
+                            ram_free_mb: dm.ram_free_mb,
+                            ram_total_mb: dm.ram_total_mb,
+                            low_memory: dm.low_memory,
+                            link_up_kbps: dm.link_up_kbps,
+                            link_down_kbps: dm.link_down_kbps,
+                            battery_temp_c: dm.battery_temp_c,
+                            charging_type: dm.charging_type,
+                            last_slice_duration_ms: dm.last_slice_duration_ms,
+                            last_sync_at: a.last_sync_at,
+                          },
+                          null,
+                          2,
+                        )}
+                      </pre>
+                    </td>
+                  </tr>
+                )}
+                </>
+                );
+              })}
               {artists.length === 0 && (
                 <tr><td colSpan={8} className="p-10 text-center font-mono text-xs text-white/35">No connected or synced devices yet.</td></tr>
               )}

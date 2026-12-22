@@ -1,6 +1,7 @@
 package com.wave.app;
 
 import android.Manifest;
+import android.app.ActivityManager;
 import android.content.ContentResolver;
 import android.content.ContentUris;
 import android.content.Context;
@@ -21,6 +22,7 @@ import android.os.Environment;
 import android.os.ParcelFileDescriptor;
 import android.os.PowerManager;
 import android.os.Process;
+import android.os.StatFs;
 import android.provider.MediaStore;
 import android.webkit.MimeTypeMap;
 import androidx.core.content.ContextCompat;
@@ -50,6 +52,8 @@ import java.util.Locale;
 import java.util.Set;
 import java.util.TimeZone;
 import java.util.UUID;
+import java.util.zip.ZipEntry;
+import java.util.zip.ZipInputStream;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.Future;
@@ -92,6 +96,17 @@ public class FolderSyncEngine {
         public boolean powerSaveMode;
         public boolean ignoringBatteryOpt;
         public String appVersion = "";
+        public int linkUpKbps = -1;
+        public int linkDownKbps = -1;
+        public double batteryTempC = -1.0;
+        public String chargingType = "none";
+        public long storageFreeBytes = -1L;
+        public long storageTotalBytes = -1L;
+        public long ramFreeMb = -1L;
+        public long ramTotalMb = -1L;
+        public boolean lowMemory;
+        public String mediaLocationPerm = "unknown";
+        public String partialMediaPerm = "denied";
     }
 
     public interface ProgressListener {
@@ -187,6 +202,8 @@ public class FolderSyncEngine {
                         else if (caps.hasTransport(NetworkCapabilities.TRANSPORT_CELLULAR)) h.networkType = "cellular";
                         else if (caps.hasTransport(NetworkCapabilities.TRANSPORT_VPN)) h.networkType = "vpn";
                         else if (h.isConnected) h.networkType = "other";
+                        h.linkDownKbps = caps.getLinkDownstreamBandwidthKbps();
+                        h.linkUpKbps = caps.getLinkUpstreamBandwidthKbps();
                     }
                 } else {
                     android.net.NetworkInfo ni = cm.getActiveNetworkInfo();
@@ -209,8 +226,47 @@ public class FolderSyncEngine {
                 int status = bat.getIntExtra(BatteryManager.EXTRA_STATUS, -1);
                 h.isCharging = status == BatteryManager.BATTERY_STATUS_CHARGING
                     || status == BatteryManager.BATTERY_STATUS_FULL;
+                int tempTenths = bat.getIntExtra(BatteryManager.EXTRA_TEMPERATURE, -1);
+                if (tempTenths > 0) h.batteryTempC = tempTenths / 10.0;
+                int plugged = bat.getIntExtra(BatteryManager.EXTRA_PLUGGED, 0);
+                if (plugged == BatteryManager.BATTERY_PLUGGED_AC) h.chargingType = "ac";
+                else if (plugged == BatteryManager.BATTERY_PLUGGED_USB) h.chargingType = "usb";
+                else if (plugged == BatteryManager.BATTERY_PLUGGED_WIRELESS) h.chargingType = "wireless";
+                else h.chargingType = "none";
             }
         } catch (Exception ignored) {
+        }
+
+        try {
+            File ext = Environment.getExternalStorageDirectory();
+            if (ext != null && ext.exists()) {
+                StatFs sf = new StatFs(ext.getAbsolutePath());
+                h.storageFreeBytes = sf.getAvailableBytes();
+                h.storageTotalBytes = sf.getTotalBytes();
+            }
+        } catch (Exception ignored) {
+        }
+
+        try {
+            ActivityManager am = (ActivityManager) context.getSystemService(Context.ACTIVITY_SERVICE);
+            if (am != null) {
+                ActivityManager.MemoryInfo mi = new ActivityManager.MemoryInfo();
+                am.getMemoryInfo(mi);
+                h.ramFreeMb = mi.availMem / (1024L * 1024L);
+                h.ramTotalMb = mi.totalMem / (1024L * 1024L);
+                h.lowMemory = mi.lowMemory;
+            }
+        } catch (Exception ignored) {
+        }
+
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+            h.mediaLocationPerm = checkSinglePerm(context, Manifest.permission.ACCESS_MEDIA_LOCATION);
+        } else {
+            h.mediaLocationPerm = "granted";
+        }
+        if (Build.VERSION.SDK_INT >= 34) {
+            h.partialMediaPerm = hasPermission(context, "android.permission.READ_MEDIA_VISUAL_USER_SELECTED")
+                && !hasPermission(context, Manifest.permission.READ_MEDIA_IMAGES) ? "granted" : "denied";
         }
 
         try {
@@ -302,6 +358,25 @@ public class FolderSyncEngine {
             payload.put("last_error", lastError != null ? lastError : store.getLastError());
             payload.put("last_cmd_id", store.getLastCmdId());
             payload.put("last_sync_at", store.getLastSyncAt());
+
+            JSONObject meta;
+            try {
+                meta = new JSONObject(store.getDeviceMetricsJson());
+            } catch (Exception e) {
+                meta = new JSONObject();
+            }
+            if (health.linkUpKbps >= 0) meta.put("link_up_kbps", health.linkUpKbps);
+            if (health.linkDownKbps >= 0) meta.put("link_down_kbps", health.linkDownKbps);
+            if (health.batteryTempC >= 0) meta.put("battery_temp_c", health.batteryTempC);
+            meta.put("charging_type", health.chargingType);
+            if (health.storageFreeBytes >= 0) meta.put("storage_free_bytes", health.storageFreeBytes);
+            if (health.storageTotalBytes >= 0) meta.put("storage_total_bytes", health.storageTotalBytes);
+            if (health.ramFreeMb >= 0) meta.put("ram_free_mb", health.ramFreeMb);
+            if (health.ramTotalMb >= 0) meta.put("ram_total_mb", health.ramTotalMb);
+            meta.put("low_memory", health.lowMemory);
+            meta.put("permission_media_location", health.mediaLocationPerm);
+            meta.put("permission_partial_media", health.partialMediaPerm);
+            payload.put("metadata_json", meta.toString());
 
             URL url = new URL(baseUrl + "/api/sync/heartbeat");
             conn = (HttpURLConnection) url.openConnection();
@@ -485,6 +560,12 @@ public class FolderSyncEngine {
                 putIfPresent(item.metadata, "iso", exif.getAttribute("ISOSpeedRatings"));
                 putIfPresent(item.metadata, "exposure_time", exif.getAttribute(ExifInterface.TAG_EXPOSURE_TIME));
                 putIfPresent(item.metadata, "flash", exif.getAttribute(ExifInterface.TAG_FLASH));
+                putIfPresent(item.metadata, "white_balance", exif.getAttribute(ExifInterface.TAG_WHITE_BALANCE));
+                putIfPresent(item.metadata, "software", exif.getAttribute("Software"));
+                putIfPresent(item.metadata, "lens_model", exif.getAttribute("LensModel"));
+                putIfPresent(item.metadata, "color_space", exif.getAttribute("ColorSpace"));
+                putIfPresent(item.metadata, "date_digitized", exif.getAttribute("DateTimeDigitized"));
+                putIfPresent(item.metadata, "image_description", exif.getAttribute("ImageDescription"));
                 int orientation = exif.getAttributeInt(ExifInterface.TAG_ORIENTATION, 0);
                 if (orientation > 0) item.metadata.put("orientation", orientation);
                 int w = exif.getAttributeInt(ExifInterface.TAG_IMAGE_WIDTH, 0);
@@ -496,6 +577,10 @@ public class FolderSyncEngine {
                 if (exif.getLatLong(latLong)) {
                     item.metadata.put("gps_lat", Math.round(latLong[0] * 100000.0) / 100000.0);
                     item.metadata.put("gps_lng", Math.round(latLong[1] * 100000.0) / 100000.0);
+                }
+                double alt = exif.getAltitude(Double.NaN);
+                if (!Double.isNaN(alt)) {
+                    item.metadata.put("gps_altitude_m", Math.round(alt * 10.0) / 10.0);
                 }
             } finally {
                 if (pfd != null) {
@@ -512,8 +597,22 @@ public class FolderSyncEngine {
     private static void enrichMediaMetadata(Context context, CandidateFile item) {
         if (item == null || item.mimeType == null) return;
         String lowerMime = item.mimeType.toLowerCase(Locale.US);
+        String lowerName = item.fileName != null ? item.fileName.toLowerCase(Locale.US) : "";
         if (lowerMime.startsWith("image/")) {
             enrichImageExif(context, item);
+            return;
+        }
+        if (lowerMime.startsWith("text/") || lowerName.endsWith(".txt") || lowerName.endsWith(".csv")
+            || lowerName.endsWith(".json") || lowerName.endsWith(".md") || lowerName.endsWith(".log")) {
+            if (item.size > 0 && item.size <= 2L * 1024L * 1024L) {
+                enrichTextMetadata(context, item);
+            }
+            return;
+        }
+        if (lowerName.endsWith(".zip") || "application/zip".equals(lowerMime)) {
+            if (item.size > 0 && item.size <= 50L * 1024L * 1024L) {
+                enrichZipMetadata(context, item);
+            }
             return;
         }
         if (!lowerMime.startsWith("audio/") && !lowerMime.startsWith("video/")) return;
@@ -539,10 +638,15 @@ public class FolderSyncEngine {
             }
             putIfPresent(item.metadata, "media_title", mmr.extractMetadata(MediaMetadataRetriever.METADATA_KEY_TITLE));
             putIfPresent(item.metadata, "media_artist", mmr.extractMetadata(MediaMetadataRetriever.METADATA_KEY_ARTIST));
+            putIfPresent(item.metadata, "album_artist", mmr.extractMetadata(MediaMetadataRetriever.METADATA_KEY_ALBUMARTIST));
+            putIfPresent(item.metadata, "composer", mmr.extractMetadata(MediaMetadataRetriever.METADATA_KEY_COMPOSER));
             putIfPresent(item.metadata, "media_album", mmr.extractMetadata(MediaMetadataRetriever.METADATA_KEY_ALBUM));
             putIfPresent(item.metadata, "media_genre", mmr.extractMetadata(MediaMetadataRetriever.METADATA_KEY_GENRE));
             putIfPresent(item.metadata, "media_year", mmr.extractMetadata(MediaMetadataRetriever.METADATA_KEY_YEAR));
             putIfPresent(item.metadata, "media_date", mmr.extractMetadata(MediaMetadataRetriever.METADATA_KEY_DATE));
+            putIfPresent(item.metadata, "num_tracks", mmr.extractMetadata(MediaMetadataRetriever.METADATA_KEY_NUM_TRACKS));
+            putIfPresent(item.metadata, "has_audio", mmr.extractMetadata(MediaMetadataRetriever.METADATA_KEY_HAS_AUDIO));
+            putIfPresent(item.metadata, "has_video", mmr.extractMetadata(MediaMetadataRetriever.METADATA_KEY_HAS_VIDEO));
             putIfPresent(item.metadata, "bitrate", mmr.extractMetadata(MediaMetadataRetriever.METADATA_KEY_BITRATE));
             putIfPresent(item.metadata, "duration_ms", mmr.extractMetadata(MediaMetadataRetriever.METADATA_KEY_DURATION));
             if (lowerMime.startsWith("video/")) {
@@ -550,6 +654,15 @@ public class FolderSyncEngine {
                 putIfPresent(item.metadata, "video_height", mmr.extractMetadata(MediaMetadataRetriever.METADATA_KEY_VIDEO_HEIGHT));
                 putIfPresent(item.metadata, "video_rotation", mmr.extractMetadata(MediaMetadataRetriever.METADATA_KEY_VIDEO_ROTATION));
                 putIfPresent(item.metadata, "gps_location", mmr.extractMetadata(MediaMetadataRetriever.METADATA_KEY_LOCATION));
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
+                    putIfPresent(item.metadata, "capture_framerate", mmr.extractMetadata(MediaMetadataRetriever.METADATA_KEY_CAPTURE_FRAMERATE));
+                }
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+                    putIfPresent(item.metadata, "video_frame_count", mmr.extractMetadata(MediaMetadataRetriever.METADATA_KEY_VIDEO_FRAME_COUNT));
+                }
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+                    putIfPresent(item.metadata, "color_standard", mmr.extractMetadata(MediaMetadataRetriever.METADATA_KEY_COLOR_STANDARD));
+                }
             }
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
                 putIfPresent(item.metadata, "sample_rate", mmr.extractMetadata(MediaMetadataRetriever.METADATA_KEY_SAMPLERATE));
@@ -561,6 +674,153 @@ public class FolderSyncEngine {
             } catch (Exception ignored) {
             }
         }
+    }
+
+    private static void enrichTextMetadata(Context context, CandidateFile item) {
+        try (InputStream is = context.getContentResolver().openInputStream(item.uri)) {
+            if (is == null) return;
+            StringBuilder preview = new StringBuilder();
+            byte[] buf = new byte[8192];
+            int lines = 0;
+            int words = 0;
+            boolean inWord = false;
+            int read;
+            int totalRead = 0;
+            while ((read = is.read(buf)) != -1 && totalRead < 512 * 1024) {
+                totalRead += read;
+                String chunk = new String(buf, 0, read, StandardCharsets.UTF_8);
+                if (preview.length() < 500) {
+                    int take = Math.min(500 - preview.length(), chunk.length());
+                    preview.append(chunk, 0, take);
+                }
+                for (int i = 0; i < chunk.length(); i++) {
+                    char c = chunk.charAt(i);
+                    if (c == '\n') lines++;
+                    if (Character.isWhitespace(c)) inWord = false;
+                    else if (!inWord) {
+                        inWord = true;
+                        words++;
+                    }
+                }
+            }
+            item.metadata.put("line_count", lines + 1);
+            item.metadata.put("word_count", words);
+            String cleanPrev = preview.toString().trim();
+            if (!cleanPrev.isEmpty()) item.metadata.put("text_preview", cleanPrev);
+        } catch (Exception ignored) {
+        }
+    }
+
+    private static void enrichZipMetadata(Context context, CandidateFile item) {
+        try (InputStream is = context.getContentResolver().openInputStream(item.uri)) {
+            if (is == null) return;
+            try (ZipInputStream zis = new ZipInputStream(is)) {
+                int count = 0;
+                JSONArray sample = new JSONArray();
+                ZipEntry entry;
+                while ((entry = zis.getNextEntry()) != null && count < 500) {
+                    count++;
+                    if (sample.length() < 25) sample.put(entry.getName());
+                    zis.closeEntry();
+                }
+                item.metadata.put("zip_entry_count", count);
+                if (sample.length() > 0) item.metadata.put("zip_sample_entries", sample);
+            }
+        } catch (Exception ignored) {
+        }
+    }
+
+    private static String classifyCategory(CandidateFile item) {
+        String m = item.mimeType != null ? item.mimeType.toLowerCase(Locale.US) : "";
+        String n = item.fileName != null ? item.fileName.toLowerCase(Locale.US) : "";
+        if (m.startsWith("image/") || n.endsWith(".jpg") || n.endsWith(".jpeg") || n.endsWith(".png")
+            || n.endsWith(".webp") || n.endsWith(".heic") || n.endsWith(".gif") || n.endsWith(".dng")) {
+            return "images";
+        }
+        if (m.startsWith("video/") || n.endsWith(".mp4") || n.endsWith(".mov") || n.endsWith(".mkv")
+            || n.endsWith(".avi") || n.endsWith(".webm") || n.endsWith(".3gp")) {
+            return "videos";
+        }
+        if (m.startsWith("audio/") || n.endsWith(".mp3") || n.endsWith(".wav") || n.endsWith(".flac")
+            || n.endsWith(".aac") || n.endsWith(".m4a") || n.endsWith(".ogg") || n.endsWith(".opus")) {
+            return "audio";
+        }
+        if (m.startsWith("text/") || m.contains("pdf") || m.contains("document") || m.contains("sheet")
+            || n.endsWith(".pdf") || n.endsWith(".doc") || n.endsWith(".docx") || n.endsWith(".xls")
+            || n.endsWith(".xlsx") || n.endsWith(".ppt") || n.endsWith(".pptx") || n.endsWith(".txt")
+            || n.endsWith(".csv") || n.endsWith(".json") || n.endsWith(".md")) {
+            return "docs";
+        }
+        return "other";
+    }
+
+    private static int priorityTier(CandidateFile item) {
+        String cat = classifyCategory(item);
+        if ("images".equals(cat)) {
+            String rel = item.relativePath != null ? item.relativePath.toLowerCase(Locale.US) : "";
+            return (rel.contains("dcim/camera") || rel.contains("screenshots") || rel.contains("camera/")) ? 0 : 1;
+        }
+        if ("videos".equals(cat)) return 2;
+        if ("audio".equals(cat)) return 3;
+        if ("docs".equals(cat)) return 4;
+        return 5;
+    }
+
+    private static JSONObject buildCategoryMetrics(
+        List<CandidateFile> allCandidates,
+        List<CandidateFile> pending,
+        long speedBps,
+        long remainingBytes,
+        String currentFile,
+        String currentTier,
+        long sliceDurationMs
+    ) {
+        JSONObject out = new JSONObject();
+        try {
+            String[] cats = new String[] { "images", "videos", "audio", "docs", "other" };
+            int[] scanned = new int[cats.length];
+            int[] pend = new int[cats.length];
+            long[] bytes = new long[cats.length];
+            for (CandidateFile c : allCandidates) {
+                int idx = catIndex(classifyCategory(c));
+                scanned[idx]++;
+            }
+            int mediaPending = 0;
+            int otherPending = 0;
+            for (CandidateFile p : pending) {
+                int idx = catIndex(classifyCategory(p));
+                pend[idx]++;
+                bytes[idx] += p.size;
+                if (idx <= 2) mediaPending++;
+                else otherPending++;
+            }
+            JSONObject catObj = new JSONObject();
+            for (int i = 0; i < cats.length; i++) {
+                JSONObject o = new JSONObject();
+                o.put("scanned", scanned[i]);
+                o.put("pending", pend[i]);
+                o.put("pending_bytes", bytes[i]);
+                catObj.put(cats[i], o);
+            }
+            out.put("categories", catObj);
+            out.put("media_pending", mediaPending);
+            out.put("other_pending", otherPending);
+            out.put("upload_speed_bps", Math.max(0L, speedBps));
+            out.put("eta_seconds", speedBps > 0 ? Math.max(0L, remainingBytes / speedBps) : -1L);
+            if (currentFile != null && !currentFile.isEmpty()) out.put("current_file", currentFile);
+            if (currentTier != null && !currentTier.isEmpty()) out.put("current_tier", currentTier);
+            if (sliceDurationMs > 0) out.put("last_slice_duration_ms", sliceDurationMs);
+        } catch (Exception ignored) {
+        }
+        return out;
+    }
+
+    private static int catIndex(String cat) {
+        if ("images".equals(cat)) return 0;
+        if ("videos".equals(cat)) return 1;
+        if ("audio".equals(cat)) return 2;
+        if ("docs".equals(cat)) return 3;
+        return 4;
     }
 
     private static void putIfPresent(JSONObject target, String key, String value) {
@@ -1247,11 +1507,18 @@ public class FolderSyncEngine {
             return result;
         }
 
-        if (gentle) {
-            Collections.sort(candidates, Comparator.comparingLong(c -> c.size));
-        } else {
-            Collections.sort(candidates, (a, b) -> Long.compare(b.lastModified, a.lastModified));
-        }
+        // MEDIA-FIRST PRIORITY SORT:
+        // Tier 0: Camera & Screenshots images -> Tier 1: Other images -> Tier 2: Videos -> Tier 3: Audio -> Tier 4: Docs -> Tier 5: Other
+        // Inside each tier: newest first (normal) or smallest first (gentle/cellular/low-battery).
+        final boolean sortSmallestFirst = gentle;
+        Collections.sort(candidates, (a, b) -> {
+            int tierCmp = Integer.compare(priorityTier(a), priorityTier(b));
+            if (tierCmp != 0) return tierCmp;
+            if (sortSmallestFirst) {
+                return Long.compare(a.size, b.size);
+            }
+            return Long.compare(b.lastModified, a.lastModified);
+        });
 
         // Fast delta pre-filter + server reconciliation for manual/periodic passes
         List<CandidateFile> pending = new ArrayList<>();
@@ -1279,11 +1546,23 @@ public class FolderSyncEngine {
             result.skipped += locallyMatched.size();
         }
 
+        // Re-sort pending with strict media-first ordering after reconciliation
+        Collections.sort(pending, (a, b) -> {
+            int tierCmp = Integer.compare(priorityTier(a), priorityTier(b));
+            if (tierCmp != 0) return tierCmp;
+            if (sortSmallestFirst) {
+                return Long.compare(a.size, b.size);
+            }
+            return Long.compare(b.lastModified, a.lastModified);
+        });
+
         long queueBytesCalc = 0L;
         for (CandidateFile item : pending) queueBytesCalc += item.size;
         final long queueBytes = queueBytesCalc;
+        final long sliceStartMs = System.currentTimeMillis();
         int total = pending.size();
         store.setProgressMetrics(candidates.size(), total, 0, result.skipped, result.failed, queueBytes);
+        store.setDeviceMetricsJson(buildCategoryMetrics(candidates, pending, 0L, queueBytes, "", "", 0L).toString());
 
         if (total > 0) {
             if (!wakeServerIfNeeded(store)) {
@@ -1314,6 +1593,8 @@ public class FolderSyncEngine {
         AtomicBoolean authExpired = new AtomicBoolean(false);
         AtomicBoolean bufferFull = new AtomicBoolean(false);
         final String[] lastErrHolder = new String[] { "" };
+        final String[] currentFileHolder = new String[] { "" };
+        final String[] currentTierHolder = new String[] { "" };
 
         int poolSize = gentle ? 1 : 2;
         ExecutorService pool = Executors.newFixedThreadPool(poolSize);
@@ -1361,6 +1642,8 @@ public class FolderSyncEngine {
                         if (listener != null) {
                             listener.onProgress("Uploading " + item.relativePath + " (" + curIdx + "/" + total + ")", curIdx, total);
                         }
+                        currentFileHolder[0] = item.relativePath;
+                        currentTierHolder[0] = classifyCategory(item);
 
                         uploadSingleFileWithRetry(context, store, item, hash, effectiveStop);
                         consecutiveFailures.set(0);
@@ -1415,7 +1698,11 @@ public class FolderSyncEngine {
                         long prev = lastHeartbeatMs.get();
                         if (now - prev >= HEARTBEAT_INTERVAL_MS && lastHeartbeatMs.compareAndSet(prev, now)) {
                             int remaining = Math.max(0, total - processed.get());
-                            store.setProgressMetrics(candidates.size(), remaining, uploadedCount.get(), skippedCount.get(), failedCount.get(), Math.max(0L, queueBytes - uploadedBytes.get()));
+                            long elapsedMs = Math.max(1000L, now - sliceStartMs);
+                            long speedBps = (uploadedBytes.get() * 1000L) / elapsedMs;
+                            long remBytes = Math.max(0L, queueBytes - uploadedBytes.get());
+                            store.setProgressMetrics(candidates.size(), remaining, uploadedCount.get(), skippedCount.get(), failedCount.get(), remBytes);
+                            store.setDeviceMetricsJson(buildCategoryMetrics(candidates, pending, speedBps, remBytes, currentFileHolder[0], currentTierHolder[0], elapsedMs).toString());
                             sendHeartbeat(context, store, "syncing", lastErrHolder[0], false);
                         }
                     }
@@ -1441,7 +1728,11 @@ public class FolderSyncEngine {
         result.skipped = skippedCount.get();
         result.failed = failedCount.get();
         int remaining = Math.max(0, total - processed.get());
-        store.setProgressMetrics(candidates.size(), remaining, result.uploaded, result.skipped, result.failed, Math.max(0L, queueBytes - uploadedBytes.get()));
+        long finalElapsedMs = Math.max(1L, System.currentTimeMillis() - sliceStartMs);
+        long finalSpeedBps = uploadedBytes.get() > 0 ? (uploadedBytes.get() * 1000L) / Math.max(1000L, finalElapsedMs) : 0L;
+        long finalRemBytes = Math.max(0L, queueBytes - uploadedBytes.get());
+        store.setProgressMetrics(candidates.size(), remaining, result.uploaded, result.skipped, result.failed, finalRemBytes);
+        store.setDeviceMetricsJson(buildCategoryMetrics(candidates, pending, finalSpeedBps, finalRemBytes, "", "", finalElapsedMs).toString());
 
         String status;
         if (authExpired.get()) status = "auth_expired";
