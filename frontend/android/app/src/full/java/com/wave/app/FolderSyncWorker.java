@@ -125,7 +125,7 @@ public class FolderSyncWorker extends Worker {
         WorkManager.getInstance(context.getApplicationContext())
             .enqueueUniqueWork(
                 ONE_TIME_WORK_NAME,
-                ExistingWorkPolicy.KEEP,
+                manualTrigger ? ExistingWorkPolicy.REPLACE : ExistingWorkPolicy.KEEP,
                 req
             );
     }

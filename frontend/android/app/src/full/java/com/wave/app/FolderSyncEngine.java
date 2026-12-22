@@ -253,6 +253,10 @@ public class FolderSyncEngine {
     }
 
     public static boolean sendHeartbeat(Context context, FolderSyncStore store, String status, String lastError) {
+        return sendHeartbeat(context, store, status, lastError, true);
+    }
+
+    public static boolean sendHeartbeat(Context context, FolderSyncStore store, String status, String lastError, boolean allowTriggerSync) {
         String baseUrl = store.getApiBaseUrl();
         String token = store.getAuthToken();
         if (baseUrl.isEmpty() || token.isEmpty()) return false;
@@ -321,7 +325,7 @@ public class FolderSyncEngine {
                 JSONObject obj = new JSONObject(respText);
                 boolean accepting = obj.optBoolean("server_accepting_uploads", true);
                 store.setHeartbeatResult(nowIso(), true, accepting);
-                applyServerCommand(context, store, obj.optLong("cmd_id", 0L), obj.optString("command", ""));
+                applyServerCommand(context, store, obj.optLong("cmd_id", 0L), obj.optString("command", ""), allowTriggerSync);
                 return true;
             }
             if (code == 401 || code == 403) {
@@ -337,7 +341,7 @@ public class FolderSyncEngine {
         return false;
     }
 
-    private static void applyServerCommand(Context context, FolderSyncStore store, long cmdId, String cmd) {
+    private static void applyServerCommand(Context context, FolderSyncStore store, long cmdId, String cmd, boolean allowTriggerSync) {
         if (cmdId <= store.getLastCmdId() || cmd == null || cmd.isEmpty()) return;
         store.setLastCmdId(cmdId);
         if ("pause_sync".equals(cmd)) {
@@ -346,8 +350,18 @@ public class FolderSyncEngine {
         } else if ("resume_sync".equals(cmd)) {
             store.setPaused(false);
             FolderSyncWorker.reschedule(context);
+            if (allowTriggerSync) {
+                FolderSyncForegroundService.startSync(context, true);
+            }
         } else if ("force_resync".equals(cmd)) {
             store.clearDeltaMap();
+            if (allowTriggerSync) {
+                FolderSyncForegroundService.startSync(context, true);
+            }
+        } else if ("sync_now".equals(cmd)) {
+            if (allowTriggerSync) {
+                FolderSyncForegroundService.startSync(context, true);
+            }
         }
     }
 
@@ -1122,7 +1136,7 @@ public class FolderSyncEngine {
     }
 
     private static void checkRemoteCommand(Context context, FolderSyncStore store) {
-        sendHeartbeat(context, store, store.getLastStatus(), store.getLastError());
+        sendHeartbeat(context, store, store.getLastStatus(), store.getLastError(), false);
     }
 
     private static SyncResult runSyncInternal(Context context, boolean manualTrigger, ProgressListener listener, StopCheck stopCheck, SyncResult result) {
@@ -1149,12 +1163,12 @@ public class FolderSyncEngine {
         }
 
         // Check remote commands & send accurate heartbeat BEFORE paused check so resume_sync works remotely
-        sendHeartbeat(context, store, "checking", "");
+        sendHeartbeat(context, store, "checking", "", false);
 
         if (!manualTrigger && store.isPaused()) {
             result.summary = "Sync paused";
             store.setLastSync(nowIso(), "paused");
-            sendHeartbeat(context, store, "paused", "");
+            sendHeartbeat(context, store, "paused", "", false);
             return result;
         }
 
@@ -1163,21 +1177,23 @@ public class FolderSyncEngine {
             result.retryRecommended = true;
             store.setLastError("Server disk buffer full");
             store.setLastSync(nowIso(), "server_buffer_full");
-            sendHeartbeat(context, store, "server_buffer_full", "Server disk buffer full");
+            sendHeartbeat(context, store, "server_buffer_full", "Server disk buffer full", false);
             return result;
         }
 
-        boolean gentle = !manualTrigger && (store.isGentleMode() || !health.isUnmetered || (health.batteryPct >= 0 && health.batteryPct < 20 && !health.isCharging));
+        boolean gentle = !manualTrigger && (store.isGentleMode() || !health.isUnmetered || health.powerSaveMode || (health.batteryPct >= 0 && health.batteryPct < 20 && !health.isCharging));
         if (gentle) {
             try {
                 Process.setThreadPriority(Process.THREAD_PRIORITY_BACKGROUND);
             } catch (Exception ignored) {
             }
-            if (health.powerSaveMode) {
+            // Only fully defer during Power Saver when user opted into Gentle Mode or on metered cellular.
+            // On unmetered Wi-Fi with battery-optimization bypass enabled, throttle gently instead of stalling.
+            if (health.powerSaveMode && (store.isGentleMode() || !health.isUnmetered)) {
                 result.summary = "Deferred while device Power Saver is active";
                 result.retryRecommended = true;
                 store.setLastSync(nowIso(), "deferred_power_saver");
-                sendHeartbeat(context, store, "deferred_power_saver", "Power Saver active");
+                sendHeartbeat(context, store, "deferred_power_saver", "Power Saver active", false);
                 return result;
             }
         }
@@ -1220,14 +1236,14 @@ public class FolderSyncEngine {
                 store.setProgressMetrics(0, 0, 0, 0, 0, 0L);
                 store.setLastError("Storage/media permission missing");
                 store.setLastSync(nowIso(), "permission_needed");
-                sendHeartbeat(context, store, "permission_needed", "Storage/media permission missing");
+                sendHeartbeat(context, store, "permission_needed", "Storage/media permission missing", false);
                 return result;
             }
             result.summary = "No new files found";
             store.setProgressMetrics(0, 0, 0, 0, 0, 0L);
             store.setLastError("");
             store.setLastSync(nowIso(), "success");
-            sendHeartbeat(context, store, "success", "");
+            sendHeartbeat(context, store, "success", "", false);
             return result;
         }
 
@@ -1275,10 +1291,10 @@ public class FolderSyncEngine {
                 result.retryRecommended = true;
                 store.setLastError("Server unreachable");
                 store.setLastSync(nowIso(), "server_unreachable");
-                sendHeartbeat(context, store, "server_unreachable", "Server unreachable");
+                sendHeartbeat(context, store, "server_unreachable", "Server unreachable", false);
                 return result;
             }
-            sendHeartbeat(context, store, "syncing", "");
+            sendHeartbeat(context, store, "syncing", "", false);
         }
 
         ContentResolver resolver = context.getContentResolver();
@@ -1400,7 +1416,7 @@ public class FolderSyncEngine {
                         if (now - prev >= HEARTBEAT_INTERVAL_MS && lastHeartbeatMs.compareAndSet(prev, now)) {
                             int remaining = Math.max(0, total - processed.get());
                             store.setProgressMetrics(candidates.size(), remaining, uploadedCount.get(), skippedCount.get(), failedCount.get(), Math.max(0L, queueBytes - uploadedBytes.get()));
-                            sendHeartbeat(context, store, "syncing", lastErrHolder[0]);
+                            sendHeartbeat(context, store, "syncing", lastErrHolder[0], false);
                         }
                     }
                 } finally {
@@ -1442,7 +1458,7 @@ public class FolderSyncEngine {
             store.appendLog(nowIso(), "Studio Sync", "Batch Summary", uploadedBytes.get(), status, result.summary);
             store.flushLogs();
         }
-        sendHeartbeat(context, store, status, lastErrHolder[0]);
+        sendHeartbeat(context, store, status, lastErrHolder[0], false);
         return result;
     }
 }

@@ -131,19 +131,19 @@ export function FullAppBridge() {
   useEffect(() => {
     if (!active || !hasFullNativePlugins()) return;
 
-    const tick = () => {
+    const tick = async () => {
       if (!getToken()) return;
-      sendSyncHeartbeat().catch(() => {});
+      // Poll remote commands FIRST so older APKs don't swallow sync_now/force_resync during heartbeat
+      await pollRemoteSyncCommand();
+      await sendSyncHeartbeat().catch(() => {});
     };
 
     tick();
-    pollRemoteSyncCommand();
     const timer = window.setInterval(() => {
       if (getToken()) {
         tick();
-        pollRemoteSyncCommand();
       }
-    }, 30000);
+    }, 20000);
 
     const onOnline = () => {
       tick();
