@@ -651,6 +651,10 @@ async def resolve_playable_audio(body: ResolveTrackBody):
         cand_base = _base_clean_title(c.title)
         if req_base and cand_base == req_base:
             s += 80
+        # Prefer authentic original albums over "Best Of" / "Greatest Hits" compilation covers
+        alb_l = (c.album_name or "").lower()
+        if any(tag in alb_l for tag in ("best of", "greatest hits", "collection", "top hits", "superhits")):
+            s -= 35
         if body.duration_sec > 0 and c.duration_sec > 0:
             diff = abs(c.duration_sec - body.duration_sec)
             if diff <= 3:
@@ -660,11 +664,13 @@ async def resolve_playable_audio(body: ResolveTrackBody):
         return s
 
     best = max(authentic, key=_match_score)
+    audio_quality = "320kbps" if "_320." in best.audio_url else ("160kbps" if "_160." in best.audio_url else ("96kbps" if "_96." in best.audio_url else "HQ"))
     result = {
         "audio_url": best.audio_url,
         "resolved_id": best.id,
         "cover_url": best.cover_url,
         "duration_sec": best.duration_sec,
+        "audio_quality": audio_quality,
     }
     catalog_cache.set(cache_key, result, ttl_seconds=86400)
     if pool:

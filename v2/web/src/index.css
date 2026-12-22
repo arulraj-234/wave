@@ -15,6 +15,14 @@
   :root {
     color-scheme: dark;
     --kepo-accent: 244, 244, 245;
+    --safe-top: env(safe-area-inset-top, 0px);
+    --safe-bottom: env(safe-area-inset-bottom, 0px);
+  }
+
+  /* Android WebView in Capacitor often reports 0px for env(safe-area-inset-top) under edge-to-edge */
+  :root[data-native-android='1'] {
+    --safe-top: max(env(safe-area-inset-top, 0px), 38px);
+    --safe-bottom: max(env(safe-area-inset-bottom, 0px), 16px);
   }
 
   body {

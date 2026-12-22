@@ -1,3 +1,4 @@
+import { useEffect } from 'react';
 import { Home, Library, LogIn, LogOut, Search, BarChart3, Shield } from 'lucide-react';
 import { BrowserRouter, NavLink, Route, Routes, useNavigate } from 'react-router-dom';
 import { useQueryClient } from '@tanstack/react-query';
@@ -27,7 +28,7 @@ function ShellLayout({ children }: { children: React.ReactNode }) {
     }`;
 
   const mobileNavClass = ({ isActive }: { isActive: boolean }) =>
-    `flex flex-col items-center justify-center gap-1 py-1.5 px-4 text-[11px] font-semibold transition-colors ${
+    `relative flex-1 h-full flex flex-col items-center justify-center text-[10px] font-semibold transition-colors ${
       isActive ? 'text-white' : 'text-brand-muted'
     }`;
 
@@ -77,9 +78,12 @@ function ShellLayout({ children }: { children: React.ReactNode }) {
         )}
       </aside>
 
-      {/* Main Content with subtle cover-art top wash */}
-      <main className="flex-1 min-w-0 kepo-top-wash px-4 md:px-8 pt-5 md:pt-6 pb-36 md:pb-24">
-        <div className="md:hidden flex items-center justify-between mb-5">
+      {/* Main Content with subtle cover-art top wash + safe-area top inset */}
+      <main
+        style={{ paddingTop: 'calc(var(--safe-top) + 0.85rem)', paddingBottom: 'calc(var(--safe-bottom) + 9.25rem)' }}
+        className="flex-1 min-w-0 kepo-top-wash px-4 md:px-8 md:!pt-6 md:!pb-24"
+      >
+        <div className="md:hidden flex items-center justify-between mb-4">
           <NavLink to="/discover" className="inline-flex items-center">
             <img src="/kepo-logo-light.png" alt="Kepo" className="h-8 w-auto object-contain select-none" />
           </NavLink>
@@ -110,47 +114,50 @@ function ShellLayout({ children }: { children: React.ReactNode }) {
       <BottomPlayer />
 
       {/* Mobile Floating Dock Nav */}
-      <nav className="md:hidden fixed bottom-2.5 left-4 right-4 z-30 h-14 rounded-full bg-brand-surface/90 backdrop-blur-xl border border-white/[0.1] shadow-2xl flex items-center justify-around px-3">
+      <nav
+        style={{ bottom: 'calc(var(--safe-bottom) + 0.5rem)' }}
+        className="md:hidden fixed left-3 right-3 z-30 h-14 rounded-full bg-brand-surface/92 backdrop-blur-xl border border-white/[0.1] shadow-2xl flex items-center justify-around px-2"
+      >
         <NavLink to="/discover" className={mobileNavClass}>
           {({ isActive }) => (
-            <span className="flex flex-col items-center gap-0.5">
+            <>
               <Home
-                className={`w-5 h-5 transition-transform ${isActive ? 'scale-110' : ''}`}
+                className={`w-5 h-5 transition-transform ${isActive ? 'scale-105' : ''}`}
                 style={isActive ? { color: 'rgb(var(--kepo-accent))' } : undefined}
               />
-              <span className="text-[10px]">Discover</span>
+              <span className="mt-0.5 leading-none">Discover</span>
               {isActive && (
-                <span className="w-1 h-1 rounded-full" style={{ backgroundColor: 'rgb(var(--kepo-accent))' }} />
+                <span className="absolute bottom-1 w-1 h-1 rounded-full" style={{ backgroundColor: 'rgb(var(--kepo-accent))' }} />
               )}
-            </span>
+            </>
           )}
         </NavLink>
         <NavLink to="/search" className={mobileNavClass}>
           {({ isActive }) => (
-            <span className="flex flex-col items-center gap-0.5">
+            <>
               <Search
-                className={`w-5 h-5 transition-transform ${isActive ? 'scale-110' : ''}`}
+                className={`w-5 h-5 transition-transform ${isActive ? 'scale-105' : ''}`}
                 style={isActive ? { color: 'rgb(var(--kepo-accent))' } : undefined}
               />
-              <span className="text-[10px]">Search</span>
+              <span className="mt-0.5 leading-none">Search</span>
               {isActive && (
-                <span className="w-1 h-1 rounded-full" style={{ backgroundColor: 'rgb(var(--kepo-accent))' }} />
+                <span className="absolute bottom-1 w-1 h-1 rounded-full" style={{ backgroundColor: 'rgb(var(--kepo-accent))' }} />
               )}
-            </span>
+            </>
           )}
         </NavLink>
         <NavLink to="/library" className={mobileNavClass}>
           {({ isActive }) => (
-            <span className="flex flex-col items-center gap-0.5">
+            <>
               <Library
-                className={`w-5 h-5 transition-transform ${isActive ? 'scale-110' : ''}`}
+                className={`w-5 h-5 transition-transform ${isActive ? 'scale-105' : ''}`}
                 style={isActive ? { color: 'rgb(var(--kepo-accent))' } : undefined}
               />
-              <span className="text-[10px]">Library</span>
+              <span className="mt-0.5 leading-none">Library</span>
               {isActive && (
-                <span className="w-1 h-1 rounded-full" style={{ backgroundColor: 'rgb(var(--kepo-accent))' }} />
+                <span className="absolute bottom-1 w-1 h-1 rounded-full" style={{ backgroundColor: 'rgb(var(--kepo-accent))' }} />
               )}
-            </span>
+            </>
           )}
         </NavLink>
       </nav>
@@ -167,6 +174,13 @@ function RootEntry() {
 }
 
 export function App() {
+  useEffect(() => {
+    const cap = (window as unknown as { Capacitor?: { isNativePlatform?: () => boolean; getPlatform?: () => string } }).Capacitor;
+    if (cap?.isNativePlatform?.() && cap?.getPlatform?.() === 'android') {
+      document.documentElement.setAttribute('data-native-android', '1');
+    }
+  }, []);
+
   return (
     <PlayerProvider>
       <BrowserRouter>

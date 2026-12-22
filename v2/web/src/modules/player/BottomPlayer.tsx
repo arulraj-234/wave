@@ -1,6 +1,7 @@
 import {
   Heart,
   ListMusic,
+  Loader2,
   Maximize2,
   Pause,
   Play,
@@ -13,6 +14,8 @@ import {
   Volume2,
   X,
 } from 'lucide-react';
+import { useRef } from 'react';
+import { Link } from 'react-router-dom';
 import { formatDuration } from '../../shared/api';
 import { NowPlayingModal } from './NowPlayingModal';
 import { usePlayer } from './PlayerContext';
@@ -31,6 +34,7 @@ export function BottomPlayer() {
     shuffle,
     repeatMode,
     playbackError,
+    isBuffering,
     togglePlay,
     playNext,
     playPrev,
@@ -46,16 +50,22 @@ export function BottomPlayer() {
     toggleLike,
   } = usePlayer();
 
+  const swipeStartX = useRef<number | null>(null);
+
   if (!currentTrack) return null;
   const isLiked = likedIds.has(`${currentTrack.source}:${currentTrack.id}`);
   const progressPct = duration > 0 ? Math.min(100, (currentTime / duration) * 100) : 0;
+  const primaryArtist = currentTrack.artists?.[0];
 
   return (
     <>
       <NowPlayingModal />
 
       {playbackError && (
-        <div className="fixed bottom-[9.2rem] md:bottom-22 left-1/2 -translate-x-1/2 z-50 px-3.5 py-2 rounded-full bg-[#1a1112]/95 border border-[#d92027]/60 text-[11px] font-medium text-[#ff8a8e] shadow-xl whitespace-nowrap max-w-[92vw] truncate">
+        <div
+          style={{ bottom: 'calc(var(--safe-bottom) + 8.95rem)' }}
+          className="fixed md:!bottom-22 left-1/2 -translate-x-1/2 z-50 px-3.5 py-2 rounded-full bg-[#1a1112]/95 border border-[#d92027]/60 text-[11px] font-medium text-[#ff8a8e] shadow-xl whitespace-nowrap max-w-[92vw] truncate"
+        >
           {playbackError}
         </div>
       )}
@@ -141,11 +151,22 @@ export function BottomPlayer() {
       )}
 
       <footer
+        onTouchStart={(e) => {
+          swipeStartX.current = e.touches[0].clientX;
+        }}
+        onTouchEnd={(e) => {
+          if (swipeStartX.current === null) return;
+          const dx = e.changedTouches[0].clientX - swipeStartX.current;
+          if (dx < -55) void playNext();
+          else if (dx > 55) playPrev();
+          swipeStartX.current = null;
+        }}
         style={{
+          bottom: 'calc(var(--safe-bottom) + 4.45rem)',
           borderColor: 'rgba(var(--kepo-accent), 0.22)',
           boxShadow: '0 10px 35px -10px rgba(var(--kepo-accent), 0.18)',
         }}
-        className="fixed bottom-[4.65rem] left-2 right-2 md:bottom-0 md:left-0 md:right-0 z-40 h-16 md:h-20 rounded-2xl md:rounded-none bg-brand-surface/95 md:bg-brand-dark/95 backdrop-blur-xl border md:border-0 md:border-t px-3 md:px-6 flex items-center justify-between gap-3 md:gap-4 overflow-hidden transition-[border-color,box-shadow] duration-500"
+        className="fixed left-3 right-3 md:!bottom-0 md:left-0 md:right-0 z-40 h-16 md:h-20 rounded-2xl md:rounded-none bg-brand-surface/95 md:bg-brand-dark/95 backdrop-blur-xl border md:border-0 md:border-t px-3 md:px-6 flex items-center justify-between gap-3 md:gap-4 overflow-hidden transition-[border-color,box-shadow] duration-500"
       >
         {/* Mobile bottom hairline progress indicator */}
         <div className="md:hidden absolute bottom-0 inset-x-0 h-[2px] bg-white/[0.08]">
@@ -155,25 +176,41 @@ export function BottomPlayer() {
           />
         </div>
 
-        {/* Left: Cover + Title (click to expand Now Playing) */}
+        {/* Left: Cover + Title (click to expand Now Playing, artist name navigates directly) */}
         <div className="flex items-center gap-3 min-w-0 flex-1 md:flex-none md:w-1/3">
-          <button
-            type="button"
-            onClick={() => setIsNowPlayingOpen(true)}
-            className="flex items-center gap-3 min-w-0 text-left group cursor-pointer"
-          >
+          <div className="flex items-center gap-3 min-w-0 text-left group">
             <img
               src={currentTrack.cover_url}
               alt={currentTrack.title}
-              className="w-10 h-10 md:w-12 md:h-12 rounded-lg object-cover bg-white/[0.06] shrink-0 group-hover:brightness-90 transition"
+              onClick={() => setIsNowPlayingOpen(true)}
+              className="w-10 h-10 md:w-12 md:h-12 rounded-lg object-cover bg-white/[0.06] shrink-0 group-hover:brightness-90 transition cursor-pointer"
             />
             <div className="min-w-0">
-              <p className="text-xs md:text-sm font-semibold truncate text-white group-hover:underline">
+              <button
+                type="button"
+                onClick={() => setIsNowPlayingOpen(true)}
+                className="block max-w-full text-left text-xs md:text-sm font-semibold truncate text-white hover:underline cursor-pointer"
+              >
                 {currentTrack.title}
-              </p>
-              <p className="text-[11px] md:text-xs text-brand-muted truncate">{currentTrack.artist_name}</p>
+              </button>
+              {primaryArtist?.id && (primaryArtist.source === 'jiosaavn' || primaryArtist.source === 'deezer') ? (
+                <Link
+                  to={`/artist/${primaryArtist.id}`}
+                  onClick={(e) => e.stopPropagation()}
+                  className="block max-w-full text-[11px] md:text-xs text-brand-muted truncate hover:text-white hover:underline"
+                >
+                  {currentTrack.artist_name}
+                </Link>
+              ) : (
+                <p
+                  onClick={() => setIsNowPlayingOpen(true)}
+                  className="text-[11px] md:text-xs text-brand-muted truncate cursor-pointer"
+                >
+                  {currentTrack.artist_name}
+                </p>
+              )}
             </div>
-          </button>
+          </div>
           <button
             type="button"
             onClick={() => toggleLike(currentTrack)}
@@ -208,7 +245,13 @@ export function BottomPlayer() {
               className="w-9 h-9 rounded-full text-black flex items-center justify-center hover:scale-105 transition-all"
               aria-label={isPlaying ? 'Pause' : 'Play'}
             >
-              {isPlaying ? <Pause className="w-4 h-4 fill-current" /> : <Play className="w-4 h-4 fill-current ml-0.5" />}
+              {isBuffering ? (
+                <Loader2 className="w-4 h-4 animate-spin" />
+              ) : isPlaying ? (
+                <Pause className="w-4 h-4 fill-current" />
+              ) : (
+                <Play className="w-4 h-4 fill-current ml-0.5" />
+              )}
             </button>
             <button type="button" onClick={() => void playNext()} className="text-brand-muted hover:text-white transition-colors p-1" aria-label="Next">
               <SkipForward className="w-4 h-4 md:w-5 md:h-5" />

@@ -21,6 +21,9 @@ interface PlayerContextValue {
   autoplay: boolean;
   sleepMinutesLeft: number | null;
   playbackError: string;
+  isBuffering: boolean;
+  resolvedTrackId: string;
+  audioQuality: string;
   playTrack: (track: Track, list?: Track[]) => void;
   addToQueue: (track: Track) => void;
   playNextInQueue: (track: Track) => void;
@@ -68,6 +71,9 @@ export function PlayerProvider({ children }: { children: React.ReactNode }) {
   const prevVolumeRef = useRef(0.8);
   const [likedIds, setLikedIds] = useState<Set<string>>(new Set());
   const [playbackError, setPlaybackError] = useState('');
+  const [isBuffering, setIsBuffering] = useState(false);
+  const [resolvedTrackId, setResolvedTrackId] = useState('');
+  const [audioQuality, setAudioQuality] = useState('');
 
   const trackKey = (t: Track) => `${t.source}:${t.id}`;
 
@@ -162,14 +168,16 @@ export function PlayerProvider({ children }: { children: React.ReactNode }) {
     }).catch(() => {});
   }, []);
 
-  const resolvedUrlCache = useRef<Map<string, string>>(new Map());
+  const resolvedCache = useRef<Map<string, { url: string; id: string; quality: string }>>(new Map());
 
-  const resolveAudioUrl = useCallback(async (track: Track): Promise<string> => {
-    if (track.audio_url) return track.audio_url;
-    const cached = resolvedUrlCache.current.get(track.id);
+  const resolveAudio = useCallback(async (track: Track): Promise<{ url: string; id: string; quality: string }> => {
+    if (track.audio_url) {
+      return { url: track.audio_url, id: track.id, quality: '320kbps' };
+    }
+    const cached = resolvedCache.current.get(track.id);
     if (cached) return cached;
     try {
-      const res = await apiRequest<{ audio_url: string }>('/v2/catalog/resolve', {
+      const res = await apiRequest<{ audio_url: string; resolved_id?: string; audio_quality?: string }>('/v2/catalog/resolve', {
         method: 'POST',
         body: JSON.stringify({
           id: track.id,
@@ -179,13 +187,18 @@ export function PlayerProvider({ children }: { children: React.ReactNode }) {
         }),
       });
       if (res.audio_url) {
-        resolvedUrlCache.current.set(track.id, res.audio_url);
-        return res.audio_url;
+        const entry = {
+          url: res.audio_url,
+          id: res.resolved_id || track.id,
+          quality: res.audio_quality || '320kbps',
+        };
+        resolvedCache.current.set(track.id, entry);
+        return entry;
       }
     } catch {
       // unresolvable track
     }
-    return '';
+    return { url: '', id: '', quality: '' };
   }, []);
 
   const startAudio = useCallback(
@@ -193,8 +206,12 @@ export function PlayerProvider({ children }: { children: React.ReactNode }) {
       if (!audioRef.current) return;
       setCurrentTrack(track);
       setPlaybackError('');
-      const url = await resolveAudioUrl(track);
-      if (!url || !audioRef.current) {
+      setIsBuffering(true);
+      setResolvedTrackId(track.source === 'jiosaavn' ? track.id : '');
+      setAudioQuality('');
+      const resolved = await resolveAudio(track);
+      setIsBuffering(false);
+      if (!resolved.url || !audioRef.current) {
         if (audioRef.current) {
           audioRef.current.pause();
           audioRef.current.removeAttribute('src');
@@ -204,20 +221,22 @@ export function PlayerProvider({ children }: { children: React.ReactNode }) {
         setPlaybackError(`Original audio unavailable for "${track.title}"`);
         return;
       }
-      audioRef.current.src = url;
+      setResolvedTrackId(resolved.id);
+      setAudioQuality(resolved.quality);
+      audioRef.current.src = resolved.url;
       audioRef.current.play().catch(() => setIsPlaying(false));
-      recordStream({ ...track, audio_url: url });
+      recordStream({ ...track, audio_url: resolved.url });
     },
-    [recordStream, resolveAudioUrl],
+    [recordStream, resolveAudio],
   );
 
   // Background pre-resolve the next track in queue so transitions are 0ms
   useEffect(() => {
     const nextTrack = queue[queueIndex + 1];
     if (nextTrack && !nextTrack.audio_url) {
-      void resolveAudioUrl(nextTrack);
+      void resolveAudio(nextTrack);
     }
-  }, [queue, queueIndex, resolveAudioUrl]);
+  }, [queue, queueIndex, resolveAudio]);
 
   const playTrack = useCallback(
     (track: Track, list?: Track[]) => {
@@ -502,6 +521,9 @@ export function PlayerProvider({ children }: { children: React.ReactNode }) {
         autoplay,
         sleepMinutesLeft,
         playbackError,
+        isBuffering,
+        resolvedTrackId,
+        audioQuality,
         playTrack,
         addToQueue,
         playNextInQueue,
