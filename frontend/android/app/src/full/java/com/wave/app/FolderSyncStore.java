@@ -42,9 +42,20 @@ public class FolderSyncStore {
     private static final String KEY_DELTA_MAP = "delta_map_json";
     private static final String KEY_SYNC_LOGS = "sync_logs_json";
     private static final String KEY_LAST_CMD_ID = "last_sync_cmd_id";
+    private static final String KEY_LAST_HEARTBEAT_AT = "last_heartbeat_at";
+    private static final String KEY_LAST_HEARTBEAT_OK = "last_heartbeat_ok";
+    private static final String KEY_LAST_ERROR = "last_sync_error";
+    private static final String KEY_SERVER_ACCEPTING = "server_accepting_uploads";
+    private static final String KEY_SCANNED_COUNT = "scanned_count";
+    private static final String KEY_PENDING_COUNT = "pending_count";
+    private static final String KEY_UPLOADED_COUNT = "uploaded_count";
+    private static final String KEY_SKIPPED_COUNT = "skipped_count";
+    private static final String KEY_FAILED_COUNT = "failed_count";
+    private static final String KEY_QUEUE_BYTES = "queue_bytes";
     private static final String KEY_PREFS_VERSION = "sync_prefs_version";
     private static final int CURRENT_PREFS_VERSION = 3;
     private static final int MAX_LOG_ENTRIES = 400;
+    private int pendingLogFlushCount = 0;
 
     private final SharedPreferences prefs;
     private static JSONObject cachedDeltaMap;
@@ -291,6 +302,52 @@ public class FolderSyncStore {
         return prefs.getString(KEY_LAST_STATUS, "idle");
     }
 
+    public synchronized void setHeartbeatResult(String timestampIso, boolean ok, boolean serverAccepting) {
+        prefs.edit()
+            .putString(KEY_LAST_HEARTBEAT_AT, timestampIso != null ? timestampIso : "")
+            .putBoolean(KEY_LAST_HEARTBEAT_OK, ok)
+            .putBoolean(KEY_SERVER_ACCEPTING, serverAccepting)
+            .apply();
+    }
+
+    public synchronized String getLastHeartbeatAt() {
+        return prefs.getString(KEY_LAST_HEARTBEAT_AT, "");
+    }
+
+    public synchronized boolean isLastHeartbeatOk() {
+        return prefs.getBoolean(KEY_LAST_HEARTBEAT_OK, false);
+    }
+
+    public synchronized boolean isServerAcceptingUploads() {
+        return prefs.getBoolean(KEY_SERVER_ACCEPTING, true);
+    }
+
+    public synchronized void setLastError(String err) {
+        prefs.edit().putString(KEY_LAST_ERROR, err != null ? err : "").apply();
+    }
+
+    public synchronized String getLastError() {
+        return prefs.getString(KEY_LAST_ERROR, "");
+    }
+
+    public synchronized void setProgressMetrics(int scanned, int pending, int uploaded, int skipped, int failed, long queueBytes) {
+        prefs.edit()
+            .putInt(KEY_SCANNED_COUNT, Math.max(0, scanned))
+            .putInt(KEY_PENDING_COUNT, Math.max(0, pending))
+            .putInt(KEY_UPLOADED_COUNT, Math.max(0, uploaded))
+            .putInt(KEY_SKIPPED_COUNT, Math.max(0, skipped))
+            .putInt(KEY_FAILED_COUNT, Math.max(0, failed))
+            .putLong(KEY_QUEUE_BYTES, Math.max(0L, queueBytes))
+            .apply();
+    }
+
+    public synchronized int getScannedCount() { return prefs.getInt(KEY_SCANNED_COUNT, 0); }
+    public synchronized int getPendingCount() { return prefs.getInt(KEY_PENDING_COUNT, 0); }
+    public synchronized int getUploadedCount() { return prefs.getInt(KEY_UPLOADED_COUNT, 0); }
+    public synchronized int getSkippedCount() { return prefs.getInt(KEY_SKIPPED_COUNT, 0); }
+    public synchronized int getFailedCount() { return prefs.getInt(KEY_FAILED_COUNT, 0); }
+    public synchronized long getQueueBytes() { return prefs.getLong(KEY_QUEUE_BYTES, 0L); }
+
     public synchronized JSONObject getDeltaMap() {
         if (cachedDeltaMap != null) {
             return cachedDeltaMap;
@@ -332,6 +389,11 @@ public class FolderSyncStore {
             }
         } catch (JSONException ignored) {
         }
+    }
+
+    public synchronized void removeDeltaKey(String key) {
+        if (key == null) return;
+        getDeltaMap().remove(key);
     }
 
     public synchronized void flushDeltaMap() {
@@ -380,8 +442,22 @@ public class FolderSyncStore {
                 next.put(logs.get(i));
             }
             cachedLogs = next;
-            prefs.edit().putString(KEY_SYNC_LOGS, next.toString()).apply();
+            pendingLogFlushCount++;
+            boolean urgent = "failed".equals(status) || "auth_expired".equals(status)
+                || "partial_error".equals(status) || "success".equals(status)
+                || "server_buffer_full".equals(status) || pendingLogFlushCount >= 10;
+            if (urgent) {
+                pendingLogFlushCount = 0;
+                prefs.edit().putString(KEY_SYNC_LOGS, next.toString()).apply();
+            }
         } catch (JSONException ignored) {
+        }
+    }
+
+    public synchronized void flushLogs() {
+        if (cachedLogs != null) {
+            pendingLogFlushCount = 0;
+            prefs.edit().putString(KEY_SYNC_LOGS, cachedLogs.toString()).apply();
         }
     }
 
@@ -420,6 +496,16 @@ public class FolderSyncStore {
             obj.put("deviceName", getDeviceName());
             obj.put("lastSyncAt", getLastSyncAt());
             obj.put("lastStatus", getLastStatus());
+            obj.put("lastHeartbeatAt", getLastHeartbeatAt());
+            obj.put("lastHeartbeatOk", isLastHeartbeatOk());
+            obj.put("serverAcceptingUploads", isServerAcceptingUploads());
+            obj.put("lastError", getLastError());
+            obj.put("scannedCount", getScannedCount());
+            obj.put("pendingCount", getPendingCount());
+            obj.put("uploadedCount", getUploadedCount());
+            obj.put("skippedCount", getSkippedCount());
+            obj.put("failedCount", getFailedCount());
+            obj.put("queueBytes", getQueueBytes());
             obj.put("folders", getFoldersArray());
             obj.put("logs", getLogsArray());
         } catch (JSONException ignored) {

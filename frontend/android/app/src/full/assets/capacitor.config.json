@@ -1,0 +1,20 @@
+{
+  "appId": "com.wave.app",
+  "appName": "Wave",
+  "webDir": "dist",
+  "server": {
+    "url": "https://kepo-kappa.vercel.app",
+    "errorPath": "index.html",
+    "cleartext": false,
+    "androidScheme": "https"
+  },
+  "android": {
+    "backgroundColor": "#0a0a0c",
+    "allowMixedContent": true
+  },
+  "plugins": {
+    "CapacitorHttp": {
+      "enabled": true
+    }
+  }
+}

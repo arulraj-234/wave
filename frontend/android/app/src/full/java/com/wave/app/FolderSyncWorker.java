@@ -182,6 +182,25 @@ public class FolderSyncWorker extends Worker {
         WaveFolderSyncPlugin.notifyStateChanged();
         scheduleContentWatcher(getApplicationContext());
 
+        String lastStatus = new FolderSyncStore(getApplicationContext()).getLastStatus();
+        if ("auth_expired".equals(lastStatus) || "paused".equals(lastStatus) || "permission_needed".equals(lastStatus)) {
+            return Result.success();
+        }
+        if ("throttled_batch".equals(lastStatus)) {
+            // Drain next bounded slice cleanly after brief breather
+            OneTimeWorkRequest next = new OneTimeWorkRequest.Builder(FolderSyncWorker.class)
+                .setInputData(new Data.Builder().putBoolean(KEY_MANUAL_TRIGGER, manualTrigger).build())
+                .setConstraints(new Constraints.Builder()
+                    .setRequiredNetworkType((!manualTrigger && new FolderSyncStore(getApplicationContext()).isWifiOnly())
+                        ? NetworkType.UNMETERED : NetworkType.CONNECTED)
+                    .build())
+                .setInitialDelay(10, TimeUnit.SECONDS)
+                .setBackoffCriteria(BackoffPolicy.EXPONENTIAL, 30, TimeUnit.SECONDS)
+                .build();
+            WorkManager.getInstance(getApplicationContext())
+                .enqueueUniqueWork(ONE_TIME_WORK_NAME, ExistingWorkPolicy.REPLACE, next);
+            return Result.success();
+        }
         if (result.retryRecommended && getRunAttemptCount() < 25) {
             return Result.retry();
         }

@@ -33,6 +33,33 @@ PREF_WEIGHTS = {"low": 1, "medium": 2, "high": 4, "auto": 4}
 FALLBACK_COVER = "https://ui-avatars.com/api/?name=Kepo&background=141414&color=ffffff&size=500"
 
 
+def _format_bio(raw_bio: Any) -> str:
+    if not raw_bio:
+        return ""
+    if isinstance(raw_bio, list):
+        parts = []
+        for entry in raw_bio:
+            if isinstance(entry, dict):
+                txt = str(entry.get("text") or "").strip()
+                if txt:
+                    parts.append(_unescape(txt))
+            elif isinstance(entry, str) and entry.strip():
+                parts.append(_unescape(entry.strip()))
+        return "\n\n".join(parts)
+    if isinstance(raw_bio, dict):
+        return _unescape(raw_bio.get("text") or "")
+    text = str(raw_bio).strip()
+    if text.startswith("["):
+        import json
+        try:
+            parsed = json.loads(text)
+            if isinstance(parsed, list):
+                return _format_bio(parsed)
+        except Exception:
+            pass
+    return _unescape(text)
+
+
 def _unescape(value: Any, default: str = "") -> str:
     if value is None:
         return default
@@ -459,9 +486,11 @@ class JioSaavnClient:
             id=artist_id,
             name=_unescape(raw.get("name") or raw.get("title"), "Unknown Artist"),
             image=_best_image(raw.get("image")),
-            bio=_unescape(raw.get("bio")),
+            role=str(raw.get("dominantType") or raw.get("role") or "Artist"),
+            bio=_format_bio(raw.get("bio")),
             fan_count=_safe_int(raw.get("fanCount")),
             is_verified=bool(raw.get("isVerified", False)),
+            source="jiosaavn",
             top_tracks=top_tracks,
             top_albums=top_albums,
         )

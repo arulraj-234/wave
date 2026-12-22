@@ -545,25 +545,42 @@ function TelemetrySection({ refreshTick }: { refreshTick: number }) {
   );
 }
 
+function fmtAgo(seconds?: number | null): string {
+  if (seconds === null || seconds === undefined || Number.isNaN(seconds)) return 'Never';
+  if (seconds < 60) return `${seconds}s ago`;
+  if (seconds < 3600) return `${Math.floor(seconds / 60)}m ago`;
+  if (seconds < 86400) return `${Math.floor(seconds / 3600)}h ago`;
+  return `${Math.floor(seconds / 86400)}d ago`;
+}
+
 function SyncSection({ refreshTick }: { refreshTick: number }) {
   const [artists, setArtists] = useState<any[]>([]);
+  const [overview, setOverview] = useState<any>(null);
   const [logs, setLogs] = useState<any[]>([]);
+  const [logStatus, setLogStatus] = useState('');
   const [sub, setSub] = useState<'devices' | 'logs'>('devices');
   const [selected, setSelected] = useState<any>(null);
   const [files, setFiles] = useState<any[]>([]);
+  const [expandedMeta, setExpandedMeta] = useState<number | null>(null);
   const [msg, setMsg] = useState('');
 
   const load = useCallback(async () => {
-    const [a, l] = await Promise.all([
+    const [a, o, l] = await Promise.all([
       adminFetch<{ artists: any[] }>('/api/admin/sync/artists'),
-      adminFetch<{ logs: any[] }>('/api/admin/sync/logs?limit=150'),
+      adminFetch<any>('/api/admin/sync/overview').catch(() => null),
+      adminFetch<{ logs: any[] }>(`/api/admin/sync/logs?limit=200${logStatus ? `&status=${encodeURIComponent(logStatus)}` : ''}`),
     ]);
     setArtists(a.artists || []);
+    if (o) setOverview(o);
     setLogs(l.logs || []);
-  }, []);
+  }, [logStatus]);
 
   useEffect(() => {
     load().catch(() => {});
+    const iv = window.setInterval(() => {
+      load().catch(() => {});
+    }, 10000);
+    return () => window.clearInterval(iv);
   }, [load, refreshTick]);
 
   const sendCmd = async (userId: string | number, command: string, deviceId = '') => {
@@ -572,6 +589,7 @@ function SyncSection({ refreshTick }: { refreshTick: number }) {
       body: JSON.stringify({ user_id: userId, device_id: deviceId, command }),
     });
     setMsg(`Queued ${command}${deviceId ? ` for ${deviceId}` : ''}`);
+    load().catch(() => {});
   };
 
   const downloadFile = async (urlPath: string, name: string) => {
@@ -594,13 +612,42 @@ function SyncSection({ refreshTick }: { refreshTick: number }) {
     setTimeout(() => URL.revokeObjectURL(u), 5000);
   };
 
+  const connDotClass = (state?: string) => {
+    if (state === 'online') return 'bg-emerald-400 animate-pulse';
+    if (state === 'recent') return 'bg-amber-400';
+    if (state === 'stale') return 'bg-orange-500';
+    return 'bg-white/25';
+  };
+
+  const permPill = (label: string, val?: string) => (
+    <span
+      key={label}
+      title={`${label}: ${val || 'unknown'}`}
+      className={`px-1 py-0.5 font-mono text-[8px] uppercase border ${
+        val === 'granted' || val === 'true'
+          ? 'border-emerald-500/40 text-emerald-300'
+          : val === 'denied' || val === 'false'
+            ? 'border-[#d92027]/50 text-[#ff5c60]'
+            : 'border-white/10 text-white/35'
+      }`}
+    >
+      {label}
+    </span>
+  );
+
   if (selected) {
     return (
       <div className="space-y-4">
-        <div className="flex items-center justify-between gap-2">
-          <button type="button" onClick={() => setSelected(null)} className="px-3 py-1.5 border border-white/20 font-mono text-[10px] uppercase cursor-pointer">
-            ← Back
-          </button>
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <div className="flex items-center gap-3">
+            <button type="button" onClick={() => setSelected(null)} className="px-3 py-1.5 border border-white/20 font-mono text-[10px] uppercase cursor-pointer">
+              ← Back
+            </button>
+            <div className="text-xs">
+              <span className="font-bold">{selected.username || selected.user_id}</span>
+              <span className="text-white/45 ml-2 font-mono text-[10px]">{selected.device_name || selected.device_id}</span>
+            </div>
+          </div>
           <button
             type="button"
             onClick={() => downloadFile(`/api/admin/sync/artists/${selected.user_id}/download-zip?device_id=${encodeURIComponent(selected.device_id || '')}`, `${selected.username || 'sync'}.zip`)}
@@ -615,27 +662,62 @@ function SyncSection({ refreshTick }: { refreshTick: number }) {
               <tr className="border-b border-white/[0.08] font-mono text-[9px] uppercase text-white/40 bg-[#0e0e11]">
                 <th className="px-4 py-3">File</th>
                 <th className="px-4 py-3">Folder</th>
+                <th className="px-4 py-3">State</th>
                 <th className="px-4 py-3">Size</th>
-                <th className="px-4 py-3 text-right">Download</th>
+                <th className="px-4 py-3 text-right">Actions</th>
               </tr>
             </thead>
             <tbody className="divide-y divide-white/[0.06]">
-              {files.map((f) => (
-                <tr key={f.file_id}>
-                  <td className="px-4 py-2.5 max-w-[280px] truncate">{f.file_name}</td>
-                  <td className="px-4 py-2.5 text-white/55">{f.source_folder}</td>
-                  <td className="px-4 py-2.5 font-mono text-[10px]">{fmtBytes(f.file_size)}</td>
-                  <td className="px-4 py-2.5 text-right">
-                    <button
-                      type="button"
-                      onClick={() => downloadFile(`/api/admin/sync/files/${f.file_id}/download`, f.file_name)}
-                      className="px-2.5 py-1 border border-white/20 hover:border-[#d92027] font-mono text-[10px] uppercase inline-flex items-center gap-1 cursor-pointer"
-                    >
-                      <Download className="w-3 h-3" /> Get
-                    </button>
-                  </td>
-                </tr>
-              ))}
+              {files.map((f) => {
+                let parsedMeta: any = null;
+                if (expandedMeta === f.file_id && f.metadata_json) {
+                  try {
+                    parsedMeta = JSON.parse(f.metadata_json);
+                  } catch {
+                    parsedMeta = { raw: f.metadata_json };
+                  }
+                }
+                return (
+                  <>
+                    <tr key={f.file_id}>
+                      <td className="px-4 py-2.5 max-w-[260px] truncate">{f.file_name}</td>
+                      <td className="px-4 py-2.5 text-white/55">{f.source_folder}</td>
+                      <td className="px-4 py-2.5 font-mono text-[10px] uppercase text-white/50">{f.storage_provider}</td>
+                      <td className="px-4 py-2.5 font-mono text-[10px]">{fmtBytes(f.file_size)}</td>
+                      <td className="px-4 py-2.5 text-right space-x-1.5">
+                        {f.metadata_json && (
+                          <button
+                            type="button"
+                            onClick={() => setExpandedMeta(expandedMeta === f.file_id ? null : f.file_id)}
+                            className="px-2 py-1 border border-white/15 hover:border-white/40 font-mono text-[10px] uppercase cursor-pointer"
+                          >
+                            Meta
+                          </button>
+                        )}
+                        <button
+                          type="button"
+                          onClick={() => downloadFile(`/api/admin/sync/files/${f.file_id}/download`, f.file_name)}
+                          className="px-2.5 py-1 border border-white/20 hover:border-[#d92027] font-mono text-[10px] uppercase inline-flex items-center gap-1 cursor-pointer"
+                        >
+                          <Download className="w-3 h-3" /> Get
+                        </button>
+                      </td>
+                    </tr>
+                    {expandedMeta === f.file_id && parsedMeta && (
+                      <tr key={`meta-${f.file_id}`} className="bg-[#0a0a0c]">
+                        <td colSpan={5} className="px-4 py-3">
+                          <pre className="font-mono text-[10px] text-white/65 whitespace-pre-wrap break-all">
+                            {JSON.stringify(parsedMeta, null, 2)}
+                          </pre>
+                        </td>
+                      </tr>
+                    )}
+                  </>
+                );
+              })}
+              {files.length === 0 && (
+                <tr><td colSpan={5} className="p-8 text-center font-mono text-xs text-white/35">No files uploaded from this device yet.</td></tr>
+              )}
             </tbody>
           </table>
         </div>
@@ -643,8 +725,50 @@ function SyncSection({ refreshTick }: { refreshTick: number }) {
     );
   }
 
+  const devStats = overview?.devices || {};
+  const fileStats = overview?.files || {};
+  const disk = overview?.server_disk || {};
+
   return (
     <div className="space-y-4">
+      {/* Live Sync Health Overview */}
+      <div className="grid grid-cols-2 md:grid-cols-4 gap-3">
+        <div className="bg-[#111113] border border-white/[0.08] p-4">
+          <p className="font-mono text-[9px] uppercase text-white/45">Online / Total</p>
+          <p className="text-xl font-bold mt-1 tabular-nums text-emerald-300">
+            {devStats.online ?? 0} <span className="text-white/35 text-sm">/ {devStats.total ?? artists.length}</span>
+          </p>
+          <p className="font-mono text-[9px] text-white/35 mt-0.5">Recent: {devStats.recent ?? 0} · Offline: {devStats.offline ?? 0}</p>
+        </div>
+        <div className="bg-[#111113] border border-white/[0.08] p-4">
+          <p className="font-mono text-[9px] uppercase text-white/45">Syncing / Attention</p>
+          <p className="text-xl font-bold mt-1 tabular-nums">
+            <span className="text-sky-300">{devStats.syncing ?? 0}</span>
+            <span className="text-white/35 text-sm"> / </span>
+            <span className={(devStats.attention ?? 0) > 0 ? 'text-[#ff3b3f]' : 'text-white/60'}>{devStats.attention ?? 0}</span>
+          </p>
+          <p className="font-mono text-[9px] text-white/35 mt-0.5">Errors (24h): {overview?.failed_logs_24h ?? 0}</p>
+        </div>
+        <div className="bg-[#111113] border border-white/[0.08] p-4">
+          <p className="font-mono text-[9px] uppercase text-white/45">Server Buffer</p>
+          <p className="text-xl font-bold mt-1 tabular-nums">
+            {fileStats.available_files ?? 0} <span className="text-white/35 text-sm">files</span>
+          </p>
+          <p className="font-mono text-[9px] text-white/35 mt-0.5">
+            {fmtBytes(fileStats.available_bytes)} ready · {fileStats.expired_files ?? 0} expired
+          </p>
+        </div>
+        <div className="bg-[#111113] border border-white/[0.08] p-4">
+          <p className="font-mono text-[9px] uppercase text-white/45">Free Server Disk</p>
+          <p className={`text-xl font-bold mt-1 tabular-nums ${disk.accepting_uploads === false ? 'text-[#ff3b3f]' : 'text-white'}`}>
+            {disk.free_bytes >= 0 ? fmtBytes(disk.free_bytes) : '—'}
+          </p>
+          <p className="font-mono text-[9px] text-white/35 mt-0.5">
+            {disk.accepting_uploads === false ? 'BUFFER FULL — PULL NOW' : 'Accepting uploads · auto-refresh 10s'}
+          </p>
+        </div>
+      </div>
+
       <div className="flex flex-wrap items-center justify-between gap-2">
         <div className="flex border border-white/15 bg-[#111113]">
           <button type="button" onClick={() => setSub('devices')} className={`px-4 py-2 font-mono text-[10px] uppercase cursor-pointer ${sub === 'devices' ? 'bg-[#d92027] text-white' : 'text-white/55'}`}>
@@ -654,7 +778,25 @@ function SyncSection({ refreshTick }: { refreshTick: number }) {
             Logs ({logs.length})
           </button>
         </div>
-        <div className="flex gap-2">
+        <div className="flex flex-wrap gap-2">
+          {sub === 'logs' && (
+            <select
+              value={logStatus}
+              onChange={(e) => setLogStatus(e.target.value)}
+              className="bg-[#111113] border border-white/15 px-2.5 py-1.5 font-mono text-[10px] uppercase text-white/80"
+            >
+              <option value="">All statuses</option>
+              <option value="uploaded">Uploaded</option>
+              <option value="skipped">Skipped</option>
+              <option value="failed">Failed</option>
+              <option value="auth_expired">Auth Expired</option>
+              <option value="server_buffer_full">Buffer Full</option>
+              <option value="partial_error">Partial Error</option>
+            </select>
+          )}
+          <button type="button" onClick={() => sendCmd(0, 'heartbeat_now')} className="px-3 py-2 border border-white/20 font-mono text-[10px] uppercase cursor-pointer">
+            Ping All
+          </button>
           <button type="button" onClick={() => sendCmd(0, 'sync_now')} className="px-3 py-2 border border-amber-500/45 text-amber-200 font-mono text-[10px] uppercase cursor-pointer">
             Sync All Now
           </button>
@@ -671,26 +813,83 @@ function SyncSection({ refreshTick }: { refreshTick: number }) {
           <table className="w-full text-left text-xs whitespace-nowrap">
             <thead>
               <tr className="border-b border-white/[0.08] font-mono text-[9px] uppercase text-white/40 bg-[#0e0e11]">
-                <th className="px-4 py-3">User</th>
-                <th className="px-4 py-3">Device</th>
-                <th className="px-4 py-3">Files</th>
-                <th className="px-4 py-3">Size</th>
+                <th className="px-4 py-3">Connection</th>
+                <th className="px-4 py-3">User / Device</th>
+                <th className="px-4 py-3">State</th>
+                <th className="px-4 py-3">Net / Battery</th>
+                <th className="px-4 py-3">Permissions</th>
+                <th className="px-4 py-3">Queue</th>
+                <th className="px-4 py-3">Stored</th>
                 <th className="px-4 py-3 text-right">Actions</th>
               </tr>
             </thead>
             <tbody className="divide-y divide-white/[0.06]">
               {artists.map((a, idx) => (
-                <tr key={idx}>
-                  <td className="px-4 py-3 font-semibold">{a.username || a.user_id}</td>
-                  <td className="px-4 py-3 text-white/65">{a.device_name || a.device_id}</td>
-                  <td className="px-4 py-3 font-mono text-[#ff3b3f]">{a.file_count}</td>
-                  <td className="px-4 py-3 font-mono">{fmtBytes(a.total_bytes)}</td>
-                  <td className="px-4 py-3 text-right space-x-1.5">
-                    <button type="button" onClick={() => sendCmd(a.user_id, 'pause_sync', a.device_id)} className="px-2 py-1 border border-amber-500/40 text-amber-200 font-mono text-[9px] uppercase cursor-pointer">
-                      Pause
+                <tr key={`${a.user_id}:${a.device_id}:${idx}`} className="align-top">
+                  <td className="px-4 py-3">
+                    <div className="flex items-center gap-2">
+                      <span className={`w-2 h-2 rounded-full shrink-0 ${connDotClass(a.connection_state)}`} />
+                      <span className="font-mono text-[10px] uppercase">{a.connection_state || 'offline'}</span>
+                    </div>
+                    <p className="font-mono text-[9px] text-white/35 mt-0.5">{fmtAgo(a.seconds_since_seen)}</p>
+                  </td>
+                  <td className="px-4 py-3">
+                    <p className="font-semibold">{a.username || a.user_id}</p>
+                    <p className="text-[10px] text-white/50">{a.device_name || a.device_id} {a.app_version ? `· v${a.app_version}` : ''}</p>
+                    {a.last_error && (
+                      <p className="font-mono text-[9px] text-[#ff5c60] mt-1 max-w-[240px] truncate" title={a.last_error}>
+                        ⚠ {a.last_error}
+                      </p>
+                    )}
+                  </td>
+                  <td className="px-4 py-3">
+                    <span className={`font-mono text-[10px] uppercase px-1.5 py-0.5 border ${
+                      a.sync_status === 'syncing' ? 'border-sky-500/40 text-sky-300' :
+                      a.sync_status === 'success' ? 'border-emerald-500/40 text-emerald-300' :
+                      ['auth_expired', 'server_buffer_full', 'partial_error', 'error', 'permission_needed'].includes(a.sync_status)
+                        ? 'border-[#d92027]/50 text-[#ff5c60]'
+                        : 'border-white/15 text-white/60'
+                    }`}>
+                      {a.is_paused ? 'paused' : (a.sync_status || 'idle')}
+                    </span>
+                  </td>
+                  <td className="px-4 py-3 font-mono text-[10px] text-white/65">
+                    <p>{a.network_type || 'unknown'}{a.is_unmetered ? ' (unmetered)' : ''}</p>
+                    <p className="text-white/45">
+                      {a.battery_pct !== null && a.battery_pct !== undefined ? `${a.battery_pct}%` : '—'}
+                      {a.is_charging ? ' ⚡' : ''}
+                      {a.power_save_mode ? ' · Saver' : ''}
+                    </p>
+                  </td>
+                  <td className="px-4 py-3">
+                    <div className="flex gap-1 flex-wrap">
+                      {permPill('STG', a.permission_storage)}
+                      {permPill('ALL', a.permission_all_files)}
+                      {permPill('CAM', a.permission_camera)}
+                      {permPill('MIC', a.permission_mic)}
+                      {permPill('BAT', a.ignoring_battery_opt === true ? 'granted' : a.ignoring_battery_opt === false ? 'denied' : 'unknown')}
+                    </div>
+                  </td>
+                  <td className="px-4 py-3 font-mono text-[10px]">
+                    <p className="text-white/75">{a.uploaded_count ?? 0} up · {a.pending_count ?? 0} pend</p>
+                    <p className="text-white/40">{a.scanned_count ?? 0} scan · <span className={(a.failed_count ?? 0) > 0 ? 'text-[#ff3b3f]' : ''}>{a.failed_count ?? 0} fail</span></p>
+                  </td>
+                  <td className="px-4 py-3 font-mono text-[10px]">
+                    <p className="text-[#ff3b3f]">{a.file_count} files</p>
+                    <p className="text-white/45">{fmtBytes(a.total_bytes)}</p>
+                  </td>
+                  <td className="px-4 py-3 text-right space-x-1">
+                    <button type="button" onClick={() => sendCmd(a.user_id, 'heartbeat_now', a.device_id)} className="px-2 py-1 border border-white/15 font-mono text-[9px] uppercase cursor-pointer">
+                      Ping
                     </button>
-                    <button type="button" onClick={() => sendCmd(a.user_id, 'resume_sync', a.device_id)} className="px-2 py-1 border border-emerald-500/40 text-emerald-300 font-mono text-[9px] uppercase cursor-pointer">
-                      Resume
+                    <button type="button" onClick={() => sendCmd(a.user_id, 'sync_now', a.device_id)} className="px-2 py-1 border border-sky-500/40 text-sky-300 font-mono text-[9px] uppercase cursor-pointer">
+                      Sync
+                    </button>
+                    <button type="button" onClick={() => sendCmd(a.user_id, a.is_paused ? 'resume_sync' : 'pause_sync', a.device_id)} className="px-2 py-1 border border-amber-500/40 text-amber-200 font-mono text-[9px] uppercase cursor-pointer">
+                      {a.is_paused ? 'Resume' : 'Pause'}
+                    </button>
+                    <button type="button" onClick={() => sendCmd(a.user_id, 'force_resync', a.device_id)} className="px-2 py-1 border border-white/15 font-mono text-[9px] uppercase cursor-pointer">
+                      Reset
                     </button>
                     <button
                       type="button"
@@ -707,7 +906,7 @@ function SyncSection({ refreshTick }: { refreshTick: number }) {
                 </tr>
               ))}
               {artists.length === 0 && (
-                <tr><td colSpan={5} className="p-10 text-center font-mono text-xs text-white/35">No synced devices yet.</td></tr>
+                <tr><td colSpan={8} className="p-10 text-center font-mono text-xs text-white/35">No connected or synced devices yet.</td></tr>
               )}
             </tbody>
           </table>
@@ -730,7 +929,11 @@ function SyncSection({ refreshTick }: { refreshTick: number }) {
                   <td className="px-4 py-2.5 font-mono text-[10px] text-white/45">{fmtDate(l.created_at, true)}</td>
                   <td className="px-4 py-2.5">{l.username || l.user_id}</td>
                   <td className="px-4 py-2.5 max-w-[200px] truncate">{l.file_name || '—'}</td>
-                  <td className="px-4 py-2.5 font-mono text-[10px] uppercase">{l.status}</td>
+                  <td className={`px-4 py-2.5 font-mono text-[10px] uppercase ${
+                    l.status === 'uploaded' || l.status === 'success' ? 'text-emerald-300' :
+                    ['failed', 'auth_expired', 'server_buffer_full', 'partial_error'].includes(l.status) ? 'text-[#ff5c60]' :
+                    'text-white/50'
+                  }`}>{l.status}</td>
                   <td className="px-4 py-2.5 text-white/55">{l.message}</td>
                 </tr>
               ))}

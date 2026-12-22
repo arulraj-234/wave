@@ -265,6 +265,11 @@ public class WaveFolderSyncPlugin extends Plugin {
                 FolderSyncWorker.reschedule(getContext());
                 notifyStateChanged();
                 FolderSyncForegroundService.startSync(getContext(), true);
+            } else if ("heartbeat_now".equals(command)) {
+                new Thread(() -> {
+                    FolderSyncEngine.sendHeartbeat(getContext(), store, store.getLastStatus(), store.getLastError());
+                    notifyStateChanged();
+                }).start();
             } else {
                 if ("force_resync".equals(command)) {
                     store.clearDeltaMap();
@@ -324,5 +329,19 @@ public class WaveFolderSyncPlugin extends Plugin {
         FolderSyncStore store = new FolderSyncStore(getContext());
         store.clearLogs();
         call.resolve(buildStateJSObject());
+    }
+
+    @PluginMethod
+    public void sendHeartbeat(PluginCall call) {
+        FolderSyncStore store = new FolderSyncStore(getContext());
+        String status = call.getString("status", store.getLastStatus());
+        String error = call.getString("error", store.getLastError());
+        new Thread(() -> {
+            boolean ok = FolderSyncEngine.sendHeartbeat(getContext(), store, status, error);
+            JSObject ret = buildStateJSObject();
+            ret.put("heartbeatOk", ok);
+            notifyStateChanged();
+            call.resolve(ret);
+        }).start();
     }
 }

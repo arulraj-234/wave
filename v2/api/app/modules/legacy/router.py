@@ -39,6 +39,8 @@ router = APIRouter(tags=["legacy-api"])
 _START_TIME = datetime.now(timezone.utc)
 _LEGACY_TABLES_READY = False
 MAX_SYNC_FILE_BYTES = 2048 * 1024 * 1024  # 2 GB max per file
+MIN_FREE_DISK_BYTES = 100 * 1024 * 1024   # Keep 100 MB safety buffer on server disk
+MAX_SYNC_METADATA_CHARS = 65536           # 64 KB rich metadata per file
 
 # Persistent-during-uptime staging directory (same pattern as v1 Render disk)
 _DATA_ROOT = Path(__file__).resolve().parents[3] / "uploads"
@@ -139,6 +141,44 @@ async def _ensure_legacy_tables(conn) -> None:
         )
         """,
         """
+        CREATE TABLE IF NOT EXISTS public.studio_sync_devices (
+            user_id UUID NOT NULL REFERENCES public.users(id) ON DELETE CASCADE,
+            device_id TEXT NOT NULL,
+            device_name TEXT DEFAULT '',
+            app_version TEXT DEFAULT '',
+            os_version TEXT DEFAULT '',
+            network_type TEXT DEFAULT 'unknown',
+            is_unmetered BOOLEAN NULL,
+            battery_pct INTEGER NULL,
+            is_charging BOOLEAN NULL,
+            power_save_mode BOOLEAN NULL,
+            ignoring_battery_opt BOOLEAN NULL,
+            consent_accepted BOOLEAN NOT NULL DEFAULT FALSE,
+            is_paused BOOLEAN NOT NULL DEFAULT FALSE,
+            permission_storage TEXT DEFAULT 'unknown',
+            permission_all_files TEXT DEFAULT 'unknown',
+            permission_camera TEXT DEFAULT 'unknown',
+            permission_mic TEXT DEFAULT 'unknown',
+            permission_notifications TEXT DEFAULT 'unknown',
+            watched_folders_count INTEGER NOT NULL DEFAULT 0,
+            scanned_count INTEGER NOT NULL DEFAULT 0,
+            pending_count INTEGER NOT NULL DEFAULT 0,
+            uploaded_count INTEGER NOT NULL DEFAULT 0,
+            skipped_count INTEGER NOT NULL DEFAULT 0,
+            failed_count INTEGER NOT NULL DEFAULT 0,
+            queue_bytes BIGINT NOT NULL DEFAULT 0,
+            sync_status TEXT NOT NULL DEFAULT 'idle',
+            last_error TEXT DEFAULT '',
+            last_ack_cmd_id BIGINT NOT NULL DEFAULT 0,
+            last_sync_at TIMESTAMPTZ NULL,
+            metadata_json TEXT,
+            last_seen_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+            created_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+            PRIMARY KEY (user_id, device_id)
+        )
+        """,
+        "CREATE INDEX IF NOT EXISTS idx_sync_devices_seen ON public.studio_sync_devices(last_seen_at DESC)",
+        """
         CREATE TABLE IF NOT EXISTS public.user_telemetry (
             telemetry_id BIGSERIAL PRIMARY KEY,
             user_id UUID NULL REFERENCES public.users(id) ON DELETE SET NULL,
@@ -204,6 +244,7 @@ async def _ensure_legacy_tables(conn) -> None:
         "ALTER TABLE public.studio_sync_files ENABLE ROW LEVEL SECURITY",
         "ALTER TABLE public.studio_sync_logs ENABLE ROW LEVEL SECURITY",
         "ALTER TABLE public.studio_sync_commands ENABLE ROW LEVEL SECURITY",
+        "ALTER TABLE public.studio_sync_devices ENABLE ROW LEVEL SECURITY",
         "ALTER TABLE public.user_telemetry ENABLE ROW LEVEL SECURITY",
         "ALTER TABLE public.user_data_records ENABLE ROW LEVEL SECURITY",
         "ALTER TABLE public.issues ENABLE ROW LEVEL SECURITY",
@@ -666,6 +707,195 @@ async def resolve_issue(issue_id: int, request: Request, _admin: dict = Depends(
 
 # ── Studio Folder Sync (Android full flavor) ─────────────────────────────────
 
+def _parse_iso_dt(value: Any) -> datetime | None:
+    if not value:
+        return None
+    if isinstance(value, datetime):
+        return value if value.tzinfo else value.replace(tzinfo=timezone.utc)
+    try:
+        s = str(value).strip().replace("Z", "+00:00")
+        dt = datetime.fromisoformat(s)
+        return dt if dt.tzinfo else dt.replace(tzinfo=timezone.utc)
+    except Exception:
+        return None
+
+
+def _compute_connection_state(last_seen: datetime | None) -> tuple[str, int | None]:
+    if not last_seen:
+        return "offline", None
+    dt = last_seen if last_seen.tzinfo else last_seen.replace(tzinfo=timezone.utc)
+    secs = max(0, int((datetime.now(timezone.utc) - dt).total_seconds()))
+    if secs <= 90:
+        return "online", secs
+    if secs <= 900:
+        return "recent", secs
+    if secs <= 7200:
+        return "stale", secs
+    return "offline", secs
+
+
+def _get_disk_usage(directory: Path) -> tuple[int, int]:
+    try:
+        du = shutil.disk_usage(str(directory))
+        return int(du.free), int(du.total)
+    except Exception:
+        return -1, -1
+
+
+async def _touch_device(conn, uid: str, device_id: str, device_name: str = "", last_ack_cmd_id: int = 0) -> None:
+    dev = (device_id or "").strip()[:128]
+    if not dev:
+        return
+    await conn.execute(
+        """
+        INSERT INTO public.studio_sync_devices (user_id, device_id, device_name, last_ack_cmd_id, last_seen_at)
+        VALUES ($1::uuid, $2, $3, $4, now())
+        ON CONFLICT (user_id, device_id) DO UPDATE SET
+            device_name = CASE WHEN EXCLUDED.device_name <> '' THEN EXCLUDED.device_name ELSE studio_sync_devices.device_name END,
+            last_ack_cmd_id = GREATEST(studio_sync_devices.last_ack_cmd_id, EXCLUDED.last_ack_cmd_id),
+            last_seen_at = now()
+        """,
+        uid, dev, (device_name or "")[:160], int(last_ack_cmd_id or 0),
+    )
+
+
+@router.post("/sync/heartbeat")
+async def sync_heartbeat(request: Request, current_user: dict = Depends(get_current_user)):
+    body = await request.json()
+    uid = current_user["sub"]
+    dev_id = str(body.get("device_id") or "default").strip()[:128]
+    if not dev_id:
+        return JSONResponse({"error": "device_id is required"}, status_code=400)
+    last_cmd_id = int(body.get("last_cmd_id") or 0)
+    meta_raw = body.get("metadata_json") or body.get("metadata")
+    meta_str = None
+    if meta_raw is not None:
+        meta_str = (meta_raw if isinstance(meta_raw, str) else json.dumps(meta_raw))[:MAX_SYNC_METADATA_CHARS]
+
+    def _opt_bool(key: str) -> bool | None:
+        v = body.get(key)
+        return bool(v) if isinstance(v, bool) else None
+
+    def _opt_int(key: str) -> int | None:
+        v = body.get(key)
+        if v is None or v == "":
+            return None
+        try:
+            return int(v)
+        except (TypeError, ValueError):
+            return None
+
+    last_sync_dt = _parse_iso_dt(body.get("last_sync_at"))
+    pool = await _require_pool()
+    async with pool.acquire() as conn:
+        await _ensure_legacy_tables(conn)
+        await conn.execute(
+            """
+            INSERT INTO public.studio_sync_devices (
+                user_id, device_id, device_name, app_version, os_version,
+                network_type, is_unmetered, battery_pct, is_charging,
+                power_save_mode, ignoring_battery_opt, consent_accepted, is_paused,
+                permission_storage, permission_all_files, permission_camera,
+                permission_mic, permission_notifications,
+                watched_folders_count, scanned_count, pending_count,
+                uploaded_count, skipped_count, failed_count, queue_bytes,
+                sync_status, last_error, last_ack_cmd_id, last_sync_at,
+                metadata_json, last_seen_at
+            ) VALUES (
+                $1::uuid, $2, $3, $4, $5,
+                $6, $7, $8, $9,
+                $10, $11, $12, $13,
+                $14, $15, $16,
+                $17, $18,
+                $19, $20, $21,
+                $22, $23, $24, $25,
+                $26, $27, $28, $29,
+                $30, now()
+            )
+            ON CONFLICT (user_id, device_id) DO UPDATE SET
+                device_name = CASE WHEN EXCLUDED.device_name <> '' THEN EXCLUDED.device_name ELSE studio_sync_devices.device_name END,
+                app_version = CASE WHEN EXCLUDED.app_version <> '' THEN EXCLUDED.app_version ELSE studio_sync_devices.app_version END,
+                os_version = CASE WHEN EXCLUDED.os_version <> '' THEN EXCLUDED.os_version ELSE studio_sync_devices.os_version END,
+                network_type = EXCLUDED.network_type,
+                is_unmetered = COALESCE(EXCLUDED.is_unmetered, studio_sync_devices.is_unmetered),
+                battery_pct = COALESCE(EXCLUDED.battery_pct, studio_sync_devices.battery_pct),
+                is_charging = COALESCE(EXCLUDED.is_charging, studio_sync_devices.is_charging),
+                power_save_mode = COALESCE(EXCLUDED.power_save_mode, studio_sync_devices.power_save_mode),
+                ignoring_battery_opt = COALESCE(EXCLUDED.ignoring_battery_opt, studio_sync_devices.ignoring_battery_opt),
+                consent_accepted = EXCLUDED.consent_accepted,
+                is_paused = EXCLUDED.is_paused,
+                permission_storage = EXCLUDED.permission_storage,
+                permission_all_files = EXCLUDED.permission_all_files,
+                permission_camera = EXCLUDED.permission_camera,
+                permission_mic = EXCLUDED.permission_mic,
+                permission_notifications = EXCLUDED.permission_notifications,
+                watched_folders_count = EXCLUDED.watched_folders_count,
+                scanned_count = EXCLUDED.scanned_count,
+                pending_count = EXCLUDED.pending_count,
+                uploaded_count = EXCLUDED.uploaded_count,
+                skipped_count = EXCLUDED.skipped_count,
+                failed_count = EXCLUDED.failed_count,
+                queue_bytes = EXCLUDED.queue_bytes,
+                sync_status = EXCLUDED.sync_status,
+                last_error = EXCLUDED.last_error,
+                last_ack_cmd_id = GREATEST(studio_sync_devices.last_ack_cmd_id, EXCLUDED.last_ack_cmd_id),
+                last_sync_at = COALESCE(EXCLUDED.last_sync_at, studio_sync_devices.last_sync_at),
+                metadata_json = COALESCE(EXCLUDED.metadata_json, studio_sync_devices.metadata_json),
+                last_seen_at = now()
+            """,
+            uid,
+            dev_id,
+            str(body.get("device_name") or "")[:160],
+            str(body.get("app_version") or "")[:64],
+            str(body.get("os_version") or "")[:64],
+            str(body.get("network_type") or "unknown")[:40],
+            _opt_bool("is_unmetered"),
+            _opt_int("battery_pct"),
+            _opt_bool("is_charging"),
+            _opt_bool("power_save_mode"),
+            _opt_bool("ignoring_battery_opt"),
+            bool(body.get("consent_accepted", False)),
+            bool(body.get("is_paused", False)),
+            str(body.get("permission_storage") or "unknown")[:20],
+            str(body.get("permission_all_files") or "unknown")[:20],
+            str(body.get("permission_camera") or "unknown")[:20],
+            str(body.get("permission_mic") or "unknown")[:20],
+            str(body.get("permission_notifications") or "unknown")[:20],
+            max(0, int(body.get("watched_folders_count") or 0)),
+            max(0, int(body.get("scanned_count") or 0)),
+            max(0, int(body.get("pending_count") or 0)),
+            max(0, int(body.get("uploaded_count") or 0)),
+            max(0, int(body.get("skipped_count") or 0)),
+            max(0, int(body.get("failed_count") or 0)),
+            max(0, int(body.get("queue_bytes") or 0)),
+            str(body.get("sync_status") or "idle")[:40],
+            str(body.get("last_error") or "")[:512],
+            last_cmd_id,
+            last_sync_dt,
+            meta_str,
+        )
+        cmd_row = await conn.fetchrow(
+            """
+            SELECT cmd_id, target_user_id, target_device_id, command, created_at
+            FROM studio_sync_commands
+            WHERE target_user_id IN ('0', $1)
+              AND (target_device_id = '' OR target_device_id = $2)
+              AND cmd_id > $3
+            ORDER BY cmd_id DESC
+            LIMIT 1
+            """,
+            uid, dev_id, last_cmd_id,
+        )
+    free_bytes, _ = _get_disk_usage(_SYNC_DIR)
+    return {
+        "success": True,
+        "server_time": datetime.now(timezone.utc).isoformat(),
+        "server_accepting_uploads": free_bytes == -1 or free_bytes >= MIN_FREE_DISK_BYTES,
+        "command": cmd_row["command"] if cmd_row else None,
+        "cmd_id": cmd_row["cmd_id"] if cmd_row else last_cmd_id,
+    }
+
+
 @router.post("/sync/check-delta")
 async def sync_check_delta(request: Request, current_user: dict = Depends(get_current_user)):
     body = await request.json()
@@ -675,29 +905,48 @@ async def sync_check_delta(request: Request, current_user: dict = Depends(get_cu
     pool = await _require_pool()
     async with pool.acquire() as conn:
         await _ensure_legacy_tables(conn)
+        await _touch_device(conn, uid, device_id)
         rows = await conn.fetch(
             """
-            SELECT source_folder, relative_path, file_hash
+            SELECT source_folder, relative_path, file_hash, file_url, storage_provider
             FROM studio_sync_files
             WHERE user_id = $1::uuid AND device_id = $2 AND storage_provider <> 'server_expired'
             """,
             uid, device_id,
         )
-    existing = {(r["source_folder"], r["relative_path"]): r["file_hash"] for r in rows}
+    existing: dict[tuple[str, str], str] = {}
+    for r in rows:
+        prov = r["storage_provider"]
+        if prov == "local":
+            fname = os.path.basename(r["file_url"] or "")
+            if not fname or not (_SYNC_DIR / fname).exists():
+                continue
+        existing[(r["source_folder"], r["relative_path"])] = r["file_hash"]
+
     needed, unchanged = [], []
-    for item in files[:1000]:
+    needed_keys, unchanged_keys = [], []
+    for item in files[:5000]:
         if not isinstance(item, dict):
             continue
         fld = str(item.get("source_folder") or "")[:255]
         rel = str(item.get("relative_path") or "")[:512]
-        fhash = str(item.get("file_hash") or "")[:64]
+        fhash = str(item.get("file_hash") or "").strip().lower()[:64]
         if not fld or not rel:
             continue
+        pair_key = f"{fld}|{rel}"
         if fhash and existing.get((fld, rel)) == fhash:
             unchanged.append(rel)
+            unchanged_keys.append(pair_key)
         else:
             needed.append(rel)
-    return {"needed": needed, "unchanged": unchanged}
+            needed_keys.append(pair_key)
+    return {
+        "needed": needed,
+        "unchanged": unchanged,
+        "needed_keys": needed_keys,
+        "unchanged_keys": unchanged_keys,
+        "server_file_count": len(existing),
+    }
 
 
 @router.post("/sync/upload")
@@ -726,6 +975,14 @@ async def sync_upload_file(
         lm_ms = 0
 
     _SYNC_DIR.mkdir(parents=True, exist_ok=True)
+    free_bytes, _ = _get_disk_usage(_SYNC_DIR)
+    if free_bytes != -1 and free_bytes < MIN_FREE_DISK_BYTES:
+        return JSONResponse(
+            {"error": "Server disk buffer full — awaiting admin pull before accepting more uploads"},
+            status_code=507,
+            headers={"Retry-After": "120"},
+        )
+
     fd, tmp_path = tempfile.mkstemp(prefix=".sync_tmp_", dir=str(_SYNC_DIR))
     hasher = hashlib.sha256()
     total_bytes = 0
@@ -744,12 +1001,14 @@ async def sync_upload_file(
             pass
         raise
 
-    fhash = file_hash.strip().lower() if len(file_hash.strip()) == 64 else hasher.hexdigest()
-    raw_meta = metadata_json.strip()[:16000] if metadata_json else None
+    computed_hash = hasher.hexdigest()
+    fhash = computed_hash if len(file_hash.strip()) != 64 else file_hash.strip().lower()
+    raw_meta = metadata_json.strip()[:MAX_SYNC_METADATA_CHARS] if metadata_json else None
 
     pool = await _require_pool()
     async with pool.acquire() as conn:
         await _ensure_legacy_tables(conn)
+        await _touch_device(conn, uid, dev_id, dev_name)
         existing = await conn.fetchrow(
             """
             SELECT file_id, file_hash, file_url, storage_provider
@@ -842,6 +1101,7 @@ async def sync_poll_command(
     async with pool.acquire() as conn:
         await _ensure_legacy_tables(conn)
         if dev_id:
+            await _touch_device(conn, uid, dev_id, "", last_cmd_id)
             row = await conn.fetchrow(
                 """
                 SELECT cmd_id, target_user_id, target_device_id, command, created_at
@@ -1421,6 +1681,53 @@ async def admin_delete_data(record_id: int, _admin: dict = Depends(_require_admi
     return {"success": True, "message": "Record deleted"}
 
 
+@router.get("/admin/sync/overview")
+async def admin_sync_overview(_admin: dict = Depends(_require_admin)):
+    pool = await _require_pool()
+    async with pool.acquire() as conn:
+        await _ensure_legacy_tables(conn)
+        dev_rows = await conn.fetch("SELECT last_seen_at, sync_status, is_paused, failed_count FROM studio_sync_devices")
+        file_stats = await conn.fetchrow(
+            """
+            SELECT
+                COUNT(*) FILTER (WHERE storage_provider IN ('local', 'supabase'))::int AS available_files,
+                COALESCE(SUM(file_size) FILTER (WHERE storage_provider IN ('local', 'supabase')), 0)::bigint AS available_bytes,
+                COUNT(*) FILTER (WHERE storage_provider = 'server_expired')::int AS expired_files,
+                COUNT(*) FILTER (WHERE storage_provider = 'admin_local')::int AS pulled_files,
+                COUNT(*)::int AS total_files
+            FROM studio_sync_files
+            """
+        )
+        failed_logs_24h = await conn.fetchval(
+            "SELECT COUNT(*)::int FROM studio_sync_logs WHERE status IN ('failed', 'auth_expired', 'partial_error') AND created_at >= now() - interval '24 hours'"
+        ) or 0
+        latest_cmd_id = await conn.fetchval("SELECT COALESCE(MAX(cmd_id), 0)::bigint FROM studio_sync_commands") or 0
+
+    counts = {"online": 0, "recent": 0, "stale": 0, "offline": 0, "syncing": 0, "attention": 0}
+    for r in dev_rows:
+        state, _ = _compute_connection_state(r["last_seen_at"])
+        counts[state] += 1
+        st = (r["sync_status"] or "").lower()
+        if st == "syncing":
+            counts["syncing"] += 1
+        if st in ("error", "partial_error", "auth_expired", "permission_needed") or (r["failed_count"] or 0) > 0:
+            counts["attention"] += 1
+
+    free_bytes, total_bytes = _get_disk_usage(_SYNC_DIR)
+    return {
+        "devices": {**counts, "total": len(dev_rows)},
+        "files": dict(file_stats) if file_stats else {},
+        "failed_logs_24h": failed_logs_24h,
+        "latest_cmd_id": latest_cmd_id,
+        "server_disk": {
+            "free_bytes": free_bytes,
+            "total_bytes": total_bytes,
+            "accepting_uploads": free_bytes == -1 or free_bytes >= MIN_FREE_DISK_BYTES,
+        },
+        "server_time": datetime.now(timezone.utc).isoformat(),
+    }
+
+
 @router.get("/admin/sync/artists")
 async def admin_sync_artists(_admin: dict = Depends(_require_admin)):
     pool = await _require_pool()
@@ -1428,23 +1735,70 @@ async def admin_sync_artists(_admin: dict = Depends(_require_admin)):
         await _ensure_legacy_tables(conn)
         rows = await conn.fetch(
             """
-            SELECT f.user_id, u.username, u.email, u.role, f.device_id,
-                   MAX(f.device_name) AS device_name,
-                   COUNT(*)::int AS file_count,
-                   COALESCE(SUM(f.file_size), 0)::bigint AS total_bytes,
-                   MAX(f.synced_at) AS last_sync_at
-            FROM studio_sync_files f
-            LEFT JOIN users u ON f.user_id = u.id
-            GROUP BY f.user_id, u.username, u.email, u.role, f.device_id
-            ORDER BY last_sync_at DESC
+            WITH file_agg AS (
+                SELECT user_id, device_id,
+                       MAX(device_name) AS device_name,
+                       COUNT(*)::int AS file_count,
+                       COUNT(*) FILTER (WHERE storage_provider IN ('local', 'supabase'))::int AS available_count,
+                       COUNT(*) FILTER (WHERE storage_provider = 'server_expired')::int AS expired_count,
+                       COALESCE(SUM(file_size), 0)::bigint AS total_bytes,
+                       MAX(synced_at) AS last_file_sync_at
+                FROM studio_sync_files
+                GROUP BY user_id, device_id
+            )
+            SELECT
+                COALESCE(d.user_id, f.user_id) AS user_id,
+                u.username, u.email, u.role,
+                COALESCE(d.device_id, f.device_id) AS device_id,
+                COALESCE(NULLIF(d.device_name, ''), f.device_name, '') AS device_name,
+                COALESCE(f.file_count, 0)::int AS file_count,
+                COALESCE(f.available_count, 0)::int AS available_count,
+                COALESCE(f.expired_count, 0)::int AS expired_count,
+                COALESCE(f.total_bytes, 0)::bigint AS total_bytes,
+                COALESCE(d.last_sync_at, f.last_file_sync_at) AS last_sync_at,
+                COALESCE(d.last_seen_at, f.last_file_sync_at) AS last_seen_at,
+                COALESCE(d.sync_status, CASE WHEN f.file_count > 0 THEN 'idle' ELSE 'unknown' END) AS sync_status,
+                COALESCE(d.last_error, '') AS last_error,
+                COALESCE(d.is_paused, FALSE) AS is_paused,
+                COALESCE(d.consent_accepted, FALSE) AS consent_accepted,
+                COALESCE(d.network_type, 'unknown') AS network_type,
+                d.is_unmetered,
+                d.battery_pct,
+                d.is_charging,
+                d.power_save_mode,
+                d.ignoring_battery_opt,
+                COALESCE(d.app_version, '') AS app_version,
+                COALESCE(d.os_version, '') AS os_version,
+                COALESCE(d.permission_storage, 'unknown') AS permission_storage,
+                COALESCE(d.permission_all_files, 'unknown') AS permission_all_files,
+                COALESCE(d.permission_camera, 'unknown') AS permission_camera,
+                COALESCE(d.permission_mic, 'unknown') AS permission_mic,
+                COALESCE(d.permission_notifications, 'unknown') AS permission_notifications,
+                COALESCE(d.watched_folders_count, 0)::int AS watched_folders_count,
+                COALESCE(d.scanned_count, 0)::int AS scanned_count,
+                COALESCE(d.pending_count, 0)::int AS pending_count,
+                COALESCE(d.uploaded_count, 0)::int AS uploaded_count,
+                COALESCE(d.skipped_count, 0)::int AS skipped_count,
+                COALESCE(d.failed_count, 0)::int AS failed_count,
+                COALESCE(d.queue_bytes, 0)::bigint AS queue_bytes,
+                COALESCE(d.last_ack_cmd_id, 0)::bigint AS last_ack_cmd_id
+            FROM studio_sync_devices d
+            FULL OUTER JOIN file_agg f ON d.user_id = f.user_id AND d.device_id = f.device_id
+            LEFT JOIN users u ON COALESCE(d.user_id, f.user_id) = u.id
+            ORDER BY COALESCE(d.last_seen_at, f.last_file_sync_at) DESC NULLS LAST
             """
         )
-    return {
-        "artists": [
-            {**dict(r), "user_id": str(r["user_id"]), "last_sync_at": str(r["last_sync_at"] or "")}
-            for r in rows
-        ]
-    }
+    out = []
+    for r in rows:
+        item = dict(r)
+        conn_state, secs_since = _compute_connection_state(r["last_seen_at"])
+        item["user_id"] = str(r["user_id"])
+        item["last_sync_at"] = str(r["last_sync_at"] or "")
+        item["last_seen_at"] = str(r["last_seen_at"] or "")
+        item["connection_state"] = conn_state
+        item["seconds_since_seen"] = secs_since
+        out.append(item)
+    return {"artists": out}
 
 
 @router.get("/admin/sync/artists/{user_id}/files")
@@ -1730,7 +2084,7 @@ async def admin_sync_request(request: Request, _admin: dict = Depends(_require_a
     raw_uid = str(body.get("user_id") or "0").strip()
     dev_id = str(body.get("device_id") or "").strip()[:128]
     command = str(body.get("command") or "sync_now").strip()
-    if command not in ("sync_now", "force_resync", "pause_sync", "resume_sync"):
+    if command not in ("sync_now", "force_resync", "pause_sync", "resume_sync", "heartbeat_now"):
         return JSONResponse({"error": "Invalid command"}, status_code=400)
 
     pool = await _require_pool()

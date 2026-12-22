@@ -1,5 +1,5 @@
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
-import { ArrowLeft, Bookmark, Check, Pencil, Play, Trash2, UserPlus } from 'lucide-react';
+import { ArrowLeft, BadgeCheck, Bookmark, Check, Pencil, Play, Trash2, UserPlus } from 'lucide-react';
 import { useNavigate, useParams } from 'react-router-dom';
 import { apiRequest, getToken } from '../../shared/api';
 import { MediaCard } from '../../shared/components/MediaCard';
@@ -58,14 +58,26 @@ export function ArtistDetailPage() {
       </button>
 
       <div className="flex flex-col sm:flex-row items-center sm:items-end gap-6">
-        {data.image && (
+        {data.image ? (
           <img src={data.image} alt={data.name} className="w-36 h-36 md:w-44 md:h-44 rounded-full object-cover shadow-2xl" />
+        ) : (
+          <div className="w-36 h-36 md:w-44 md:h-44 rounded-full bg-white/[0.06] border border-white/[0.1] flex items-center justify-center text-4xl font-black text-white/60 shadow-2xl">
+            {data.name.slice(0, 1).toUpperCase()}
+          </div>
         )}
-        <div className="text-center sm:text-left">
-          <p className="text-xs uppercase tracking-widest text-brand-muted font-semibold">Artist</p>
+        <div className="text-center sm:text-left min-w-0">
+          <div className="inline-flex items-center gap-1.5 text-xs uppercase tracking-widest text-brand-muted font-semibold">
+            {data.is_verified && <BadgeCheck className="w-4 h-4 text-sky-400" />}
+            <span>{data.is_verified ? 'Verified Artist' : (data.role || 'Artist')}</span>
+          </div>
           <h1 className="text-3xl md:text-5xl font-black tracking-tight mt-1">{data.name}</h1>
           {data.fan_count > 0 && (
             <p className="text-xs text-brand-muted mt-2">{data.fan_count.toLocaleString()} listeners</p>
+          )}
+          {data.bio && (
+            <p className="text-xs text-brand-muted/90 mt-2 max-w-2xl line-clamp-3 leading-relaxed whitespace-pre-line">
+              {data.bio}
+            </p>
           )}
           <div className="mt-4 flex items-center justify-center sm:justify-start gap-2.5">
             {data.top_tracks.length > 0 && (

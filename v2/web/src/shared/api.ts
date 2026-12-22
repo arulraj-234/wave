@@ -1,4 +1,4 @@
-const API_BASE = (import.meta.env.VITE_API_URL || 'http://localhost:8000').replace(/\/$/, '');
+export const API_BASE = (import.meta.env.VITE_API_URL || 'http://localhost:8000').replace(/\/$/, '');
 
 export function getToken(): string | null {
   try {
@@ -20,11 +20,13 @@ export function getStoredUser<T = Record<string, unknown>>(): T | null {
 export function setAuthSession(token: string, user: unknown): void {
   localStorage.setItem('kepo_token', token);
   localStorage.setItem('kepo_user', JSON.stringify(user));
+  window.dispatchEvent(new Event('kepo-auth-change'));
 }
 
 export function clearAuthSession(): void {
   localStorage.removeItem('kepo_token');
   localStorage.removeItem('kepo_user');
+  window.dispatchEvent(new Event('kepo-auth-change'));
 }
 
 export class ApiError extends Error {

@@ -1,4 +1,4 @@
-import { Home, Library, LogIn, LogOut, Search, BarChart3, Shield } from 'lucide-react';
+import { Home, Library, LogIn, LogOut, Search, BarChart3, Shield, FolderSync } from 'lucide-react';
 import { BrowserRouter, NavLink, Route, Routes, useNavigate } from 'react-router-dom';
 import { useQueryClient } from '@tanstack/react-query';
 import { AdminPage } from '../modules/admin/AdminPage';
@@ -11,6 +11,8 @@ import { SearchPage } from '../modules/listener/SearchPage';
 import { StatsPage } from '../modules/listener/StatsPage';
 import { BottomPlayer } from '../modules/player/BottomPlayer';
 import { PlayerProvider } from '../modules/player/PlayerContext';
+import { FullAppBridge, openFullSettingsModal } from '../modules/full/FullAppBridge';
+import { clearNativeAuthBackup, isFullAppRuntime } from '../platform/fullApp';
 import { clearAuthSession, getStoredUser, getToken } from '../shared/api';
 import type { User } from '../shared/types';
 
@@ -19,6 +21,7 @@ function ShellLayout({ children }: { children: React.ReactNode }) {
   const qc = useQueryClient();
   const loggedIn = Boolean(getToken());
   const isAdmin = getStoredUser<User>()?.role === 'admin';
+  const showFullControls = isFullAppRuntime();
   const navClass = ({ isActive }: { isActive: boolean }) =>
     `flex items-center gap-3 px-3 py-2.5 rounded-xl text-sm font-semibold transition-colors ${
       isActive ? 'bg-white/[0.1] text-white' : 'text-brand-muted hover:text-white hover:bg-white/[0.04]'
@@ -30,6 +33,7 @@ function ShellLayout({ children }: { children: React.ReactNode }) {
     }`;
 
   const handleLogout = () => {
+    clearNativeAuthBackup().catch(() => {});
     clearAuthSession();
     qc.clear();
     navigate('/login');
@@ -59,6 +63,15 @@ function ShellLayout({ children }: { children: React.ReactNode }) {
             <Shield className="w-4 h-4 text-[#ff3b3f]" /> Admin
           </NavLink>
         )}
+        {showFullControls && (
+          <button
+            type="button"
+            onClick={openFullSettingsModal}
+            className="flex items-center gap-3 px-3 py-2.5 rounded-xl text-sm font-semibold text-brand-muted hover:text-white hover:bg-white/[0.04] transition-colors"
+          >
+            <FolderSync className="w-4 h-4" /> Sync &amp; Settings
+          </button>
+        )}
         {loggedIn ? (
           <button
             type="button"
@@ -82,6 +95,15 @@ function ShellLayout({ children }: { children: React.ReactNode }) {
           </NavLink>
           {loggedIn ? (
             <div className="flex items-center gap-3">
+              {showFullControls && (
+                <button
+                  type="button"
+                  onClick={openFullSettingsModal}
+                  className="text-xs font-semibold px-2.5 py-1 border border-white/20 text-white/80"
+                >
+                  Sync
+                </button>
+              )}
               {isAdmin && (
                 <NavLink to="/admin" className="text-xs font-semibold px-2.5 py-1 border border-[#d92027]/60 text-[#ff3b3f]">
                   Admin
@@ -167,6 +189,7 @@ export function App() {
   return (
     <PlayerProvider>
       <BrowserRouter>
+        <FullAppBridge />
         <Routes>
           <Route path="/login" element={<LandingPage />} />
           <Route path="/register" element={<RegisterPage />} />
