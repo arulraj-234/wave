@@ -77,53 +77,108 @@ export function PlayerProvider({ children }: { children: React.ReactNode }) {
 
   const trackKey = (t: Track) => `${t.source}:${t.id}`;
 
+  const resolvedCache = useRef<Map<string, { url: string; id: string; quality: string }>>(new Map());
+  const activeReqRef = useRef(0);
+  const activeTrackRef = useRef<Track | null>(null);
+  const activeUrlRef = useRef('');
+  const shouldPlayRef = useRef(false);
+  const retryCountRef = useRef(0);
+  const consecutiveSkipRef = useRef(0);
+  const stallTimerRef = useRef<number | null>(null);
+  const recoverFnRef = useRef<((reason: 'error' | 'stall') => void) | null>(null);
+
+  const clearStallTimer = useCallback(() => {
+    if (stallTimerRef.current !== null) {
+      window.clearTimeout(stallTimerRef.current);
+      stallTimerRef.current = null;
+    }
+  }, []);
+
   useEffect(() => {
     if (!audioRef.current) {
       audioRef.current = new Audio();
-      audioRef.current.preload = 'metadata';
+      // Buffer ahead aggressively so brief Wi-Fi/5G dips don't stop songs mid-playback
+      audioRef.current.preload = 'auto';
     }
     const audio = audioRef.current;
     audio.volume = volume;
 
-    const onTime = () => setCurrentTime(audio.currentTime || 0);
+    const armStallWatchdog = () => {
+      if (!audio.getAttribute('src') || !shouldPlayRef.current) return;
+      if (stallTimerRef.current !== null) return;
+      const frozenAt = audio.currentTime || 0;
+      stallTimerRef.current = window.setTimeout(() => {
+        stallTimerRef.current = null;
+        if (
+          shouldPlayRef.current
+          && audio.getAttribute('src')
+          && !audio.ended
+          && Math.abs((audio.currentTime || 0) - frozenAt) < 0.25
+        ) {
+          recoverFnRef.current?.('stall');
+        }
+      }, 9000);
+    };
+
+    const onTime = () => {
+      setCurrentTime(audio.currentTime || 0);
+      if (!audio.paused && audio.readyState >= 3) {
+        clearStallTimer();
+      }
+    };
     const onMeta = () => setDuration(audio.duration || 0);
     const onPlay = () => {
       setIsPlaying(true);
       setIsBuffering(false);
+      clearStallTimer();
     };
-    const onPause = () => setIsPlaying(false);
+    const onPlaying = () => {
+      setIsPlaying(true);
+      setIsBuffering(false);
+      setPlaybackError('');
+      retryCountRef.current = 0;
+      consecutiveSkipRef.current = 0;
+      clearStallTimer();
+    };
+    const onPause = () => {
+      setIsPlaying(false);
+      clearStallTimer();
+    };
     const onWaiting = () => {
-      if (audio.src) setIsBuffering(true);
+      if (audio.getAttribute('src')) {
+        setIsBuffering(true);
+        armStallWatchdog();
+      }
     };
     const onCanPlay = () => setIsBuffering(false);
     const onError = () => {
       if (!audio.getAttribute('src')) return;
-      setIsBuffering(false);
-      setIsPlaying(false);
-      setPlaybackError('Audio stream failed to load — try another track');
+      clearStallTimer();
+      recoverFnRef.current?.('error');
     };
 
     audio.addEventListener('timeupdate', onTime);
     audio.addEventListener('loadedmetadata', onMeta);
     audio.addEventListener('play', onPlay);
+    audio.addEventListener('playing', onPlaying);
     audio.addEventListener('pause', onPause);
     audio.addEventListener('waiting', onWaiting);
     audio.addEventListener('stalled', onWaiting);
-    audio.addEventListener('playing', onCanPlay);
     audio.addEventListener('canplay', onCanPlay);
     audio.addEventListener('error', onError);
     return () => {
+      clearStallTimer();
       audio.removeEventListener('timeupdate', onTime);
       audio.removeEventListener('loadedmetadata', onMeta);
       audio.removeEventListener('play', onPlay);
+      audio.removeEventListener('playing', onPlaying);
       audio.removeEventListener('pause', onPause);
       audio.removeEventListener('waiting', onWaiting);
       audio.removeEventListener('stalled', onWaiting);
-      audio.removeEventListener('playing', onCanPlay);
       audio.removeEventListener('canplay', onCanPlay);
       audio.removeEventListener('error', onError);
     };
-  }, []);
+  }, [clearStallTimer]);
 
   // Update subtle --kepo-accent CSS variable from active track cover art
   useEffect(() => {
@@ -191,18 +246,19 @@ export function PlayerProvider({ children }: { children: React.ReactNode }) {
     }).catch(() => {});
   }, []);
 
-  const resolvedCache = useRef<Map<string, { url: string; id: string; quality: string }>>(new Map());
-  const activeReqRef = useRef(0);
-
   const inferBitrate = (url: string) =>
     url.includes('_320.') ? '320kbps' : url.includes('_160.') ? '160kbps' : url.includes('_96.') ? '96kbps' : 'HQ';
 
-  const resolveAudio = useCallback(async (track: Track): Promise<{ url: string; id: string; quality: string }> => {
-    if (track.audio_url) {
+  const resolveAudio = useCallback(async (track: Track, forceFresh = false): Promise<{ url: string; id: string; quality: string }> => {
+    if (!forceFresh && track.audio_url) {
       return { url: track.audio_url, id: track.id, quality: inferBitrate(track.audio_url) };
     }
-    const cached = resolvedCache.current.get(track.id);
-    if (cached) return cached;
+    if (!forceFresh) {
+      const cached = resolvedCache.current.get(track.id);
+      if (cached) return cached;
+    } else {
+      resolvedCache.current.delete(track.id);
+    }
     try {
       const res = await apiRequest<{ audio_url: string; resolved_id?: string; audio_quality?: string }>('/v2/catalog/resolve', {
         method: 'POST',
@@ -217,7 +273,7 @@ export function PlayerProvider({ children }: { children: React.ReactNode }) {
         const entry = {
           url: res.audio_url,
           id: res.resolved_id || track.id,
-          quality: res.audio_quality || '320kbps',
+          quality: res.audio_quality || inferBitrate(res.audio_url),
         };
         resolvedCache.current.set(track.id, entry);
         return entry;
@@ -228,11 +284,94 @@ export function PlayerProvider({ children }: { children: React.ReactNode }) {
     return { url: '', id: '', quality: '' };
   }, []);
 
+  const skipFallbackRef = useRef<(() => void) | null>(null);
+
+  const attachAndResume = useCallback(
+    (audio: HTMLAudioElement, url: string, resumeAt: number, reqId: number) => {
+      activeUrlRef.current = url;
+      setAudioQuality(inferBitrate(url));
+      audio.src = url;
+      const seekAndPlay = () => {
+        if (reqId !== activeReqRef.current) return;
+        if (resumeAt > 1) {
+          try {
+            audio.currentTime = resumeAt;
+          } catch {
+            // ignore seek before ready
+          }
+        }
+        audio.play().catch(() => {
+          if (reqId === activeReqRef.current) setIsPlaying(false);
+        });
+      };
+      if (resumeAt > 1) {
+        audio.addEventListener('loadedmetadata', seekAndPlay, { once: true });
+        audio.load();
+      } else {
+        seekAndPlay();
+      }
+    },
+    [],
+  );
+
+  // Seamless mid-song retry: reload -> 160kbps fallback -> fresh /resolve -> auto-skip (max 3x)
+  useEffect(() => {
+    recoverFnRef.current = async (reason) => {
+      const audio = audioRef.current;
+      const track = activeTrackRef.current;
+      if (!audio || !track || !shouldPlayRef.current) return;
+      const reqId = activeReqRef.current;
+      const resumeAt = audio.currentTime || 0;
+      const attempt = ++retryCountRef.current;
+
+      if (attempt <= 3) {
+        setIsBuffering(true);
+        setPlaybackError(reason === 'stall' ? 'Reconnecting stream...' : `Retrying audio (${attempt}/3)...`);
+        await new Promise((r) => window.setTimeout(r, attempt * 600));
+        if (reqId !== activeReqRef.current || !shouldPlayRef.current || !audioRef.current) return;
+
+        let nextUrl = activeUrlRef.current;
+        if (attempt === 2 && nextUrl.includes('_320.mp4')) {
+          // Drop to 160kbps if 320kbps is choking on slow/flaky mobile data
+          nextUrl = nextUrl.replace('_320.mp4', '_160.mp4');
+        } else if (attempt >= 2) {
+          // Force re-resolve a fresh URL from bom1 API (replaces stale/expired snapshot URLs)
+          const fresh = await resolveAudio(track, true);
+          if (reqId !== activeReqRef.current || !shouldPlayRef.current || !audioRef.current) return;
+          if (fresh.url) {
+            setResolvedTrackId(fresh.id);
+            nextUrl = fresh.url;
+          }
+        }
+        if (nextUrl) {
+          attachAndResume(audioRef.current, nextUrl, resumeAt, reqId);
+          return;
+        }
+      }
+
+      setIsBuffering(false);
+      setIsPlaying(false);
+      if (consecutiveSkipRef.current < 3 && skipFallbackRef.current) {
+        consecutiveSkipRef.current += 1;
+        setPlaybackError(`Skipped "${track.title}" — stream unavailable`);
+        skipFallbackRef.current();
+      } else {
+        setPlaybackError(`Playback interrupted for "${track.title}" — tap play to retry`);
+      }
+    };
+  }, [attachAndResume, resolveAudio]);
+
   const startAudio = useCallback(
     async (track: Track) => {
       const audio = audioRef.current;
       if (!audio) return;
+      clearStallTimer();
       const reqId = ++activeReqRef.current;
+      activeTrackRef.current = track;
+      activeUrlRef.current = '';
+      shouldPlayRef.current = true;
+      retryCountRef.current = 0;
+
       // Immediately stop previous audio so no stale track bleeds or overlaps during switch
       audio.pause();
       audio.removeAttribute('src');
@@ -245,24 +384,37 @@ export function PlayerProvider({ children }: { children: React.ReactNode }) {
       setIsBuffering(true);
       setResolvedTrackId(track.source === 'jiosaavn' ? track.id : '');
       setAudioQuality('');
-      const resolved = await resolveAudio(track);
-      // Ignore stale response if user already tapped/swiped to another song
+      let resolved = await resolveAudio(track, false);
       if (reqId !== activeReqRef.current || !audioRef.current) return;
-      setIsBuffering(false);
+      if (!resolved.url && track.audio_url) {
+        resolved = await resolveAudio(track, true);
+        if (reqId !== activeReqRef.current || !audioRef.current) return;
+      }
       if (!resolved.url) {
+        setIsBuffering(false);
         setIsPlaying(false);
-        setPlaybackError(`Original audio unavailable for "${track.title}"`);
+        if (consecutiveSkipRef.current < 3 && skipFallbackRef.current) {
+          consecutiveSkipRef.current += 1;
+          setPlaybackError(`Skipped unavailable track "${track.title}"`);
+          skipFallbackRef.current();
+        } else {
+          setPlaybackError(`Original audio unavailable for "${track.title}"`);
+        }
         return;
       }
       setResolvedTrackId(resolved.id);
       setAudioQuality(resolved.quality);
+      activeUrlRef.current = resolved.url;
       audioRef.current.src = resolved.url;
       audioRef.current.play().catch(() => {
-        if (reqId === activeReqRef.current) setIsPlaying(false);
+        if (reqId === activeReqRef.current) {
+          setIsBuffering(false);
+          setIsPlaying(false);
+        }
       });
       recordStream({ ...track, audio_url: resolved.url });
     },
-    [recordStream, resolveAudio],
+    [clearStallTimer, recordStream, resolveAudio],
   );
 
   // Background pre-resolve the next track in queue so transitions are 0ms
@@ -362,9 +514,22 @@ export function PlayerProvider({ children }: { children: React.ReactNode }) {
   const togglePlay = useCallback(() => {
     const audio = audioRef.current;
     if (!audio || !currentTrack) return;
-    if (audio.paused) audio.play().catch(() => {});
-    else audio.pause();
-  }, [currentTrack]);
+    if (audio.paused) {
+      shouldPlayRef.current = true;
+      retryCountRef.current = 0;
+      if (!audio.getAttribute('src')) {
+        void startAudio(currentTrack);
+        return;
+      }
+      audio.play().catch(() => {
+        recoverFnRef.current?.('error');
+      });
+    } else {
+      shouldPlayRef.current = false;
+      clearStallTimer();
+      audio.pause();
+    }
+  }, [clearStallTimer, currentTrack, startAudio]);
 
   const playNext = useCallback(async () => {
     if (repeatMode === 'one' && currentTrack && audioRef.current) {
@@ -395,11 +560,12 @@ export function PlayerProvider({ children }: { children: React.ReactNode }) {
       return;
     }
 
-    // Autoplay Radio when queue ends
-    if (autoplay && currentTrack?.source === 'jiosaavn') {
+    // Autoplay Radio when queue ends (uses resolvedTrackId so Deezer-sourced tracks also continue seamlessly)
+    const radioSeedId = resolvedTrackId || (currentTrack?.source === 'jiosaavn' ? currentTrack.id : '');
+    if (autoplay && radioSeedId) {
       try {
         const res = await apiRequest<{ tracks: Track[] }>(
-          `/v2/catalog/tracks/${encodeURIComponent(currentTrack.id)}/suggestions?limit=15`,
+          `/v2/catalog/tracks/${encodeURIComponent(radioSeedId)}/suggestions?limit=15`,
         );
         const existingIds = new Set(queue.map((t) => t.id));
         const fresh = (res.tracks || []).filter((t) => t.audio_url && !existingIds.has(t.id));
@@ -415,8 +581,18 @@ export function PlayerProvider({ children }: { children: React.ReactNode }) {
       }
     }
 
+    shouldPlayRef.current = false;
     setIsPlaying(false);
-  }, [repeatMode, currentTrack, queue, queueIndex, shuffle, autoplay, startAudio]);
+  }, [repeatMode, currentTrack, resolvedTrackId, queue, queueIndex, shuffle, autoplay, startAudio]);
+
+  // Wire auto-skip fallback so an unplayable track in a queue/playlist never halts the session
+  useEffect(() => {
+    skipFallbackRef.current = queue.length > 1 || autoplay
+      ? () => {
+          void playNext();
+        }
+      : null;
+  }, [queue.length, autoplay, playNext]);
 
   const playPrev = useCallback(() => {
     if (queue.length === 0) return;
