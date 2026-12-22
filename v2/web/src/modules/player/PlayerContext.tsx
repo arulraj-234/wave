@@ -87,18 +87,41 @@ export function PlayerProvider({ children }: { children: React.ReactNode }) {
 
     const onTime = () => setCurrentTime(audio.currentTime || 0);
     const onMeta = () => setDuration(audio.duration || 0);
-    const onPlay = () => setIsPlaying(true);
+    const onPlay = () => {
+      setIsPlaying(true);
+      setIsBuffering(false);
+    };
     const onPause = () => setIsPlaying(false);
+    const onWaiting = () => {
+      if (audio.src) setIsBuffering(true);
+    };
+    const onCanPlay = () => setIsBuffering(false);
+    const onError = () => {
+      if (!audio.getAttribute('src')) return;
+      setIsBuffering(false);
+      setIsPlaying(false);
+      setPlaybackError('Audio stream failed to load — try another track');
+    };
 
     audio.addEventListener('timeupdate', onTime);
     audio.addEventListener('loadedmetadata', onMeta);
     audio.addEventListener('play', onPlay);
     audio.addEventListener('pause', onPause);
+    audio.addEventListener('waiting', onWaiting);
+    audio.addEventListener('stalled', onWaiting);
+    audio.addEventListener('playing', onCanPlay);
+    audio.addEventListener('canplay', onCanPlay);
+    audio.addEventListener('error', onError);
     return () => {
       audio.removeEventListener('timeupdate', onTime);
       audio.removeEventListener('loadedmetadata', onMeta);
       audio.removeEventListener('play', onPlay);
       audio.removeEventListener('pause', onPause);
+      audio.removeEventListener('waiting', onWaiting);
+      audio.removeEventListener('stalled', onWaiting);
+      audio.removeEventListener('playing', onCanPlay);
+      audio.removeEventListener('canplay', onCanPlay);
+      audio.removeEventListener('error', onError);
     };
   }, []);
 
@@ -169,10 +192,14 @@ export function PlayerProvider({ children }: { children: React.ReactNode }) {
   }, []);
 
   const resolvedCache = useRef<Map<string, { url: string; id: string; quality: string }>>(new Map());
+  const activeReqRef = useRef(0);
+
+  const inferBitrate = (url: string) =>
+    url.includes('_320.') ? '320kbps' : url.includes('_160.') ? '160kbps' : url.includes('_96.') ? '96kbps' : 'HQ';
 
   const resolveAudio = useCallback(async (track: Track): Promise<{ url: string; id: string; quality: string }> => {
     if (track.audio_url) {
-      return { url: track.audio_url, id: track.id, quality: '320kbps' };
+      return { url: track.audio_url, id: track.id, quality: inferBitrate(track.audio_url) };
     }
     const cached = resolvedCache.current.get(track.id);
     if (cached) return cached;
@@ -203,20 +230,26 @@ export function PlayerProvider({ children }: { children: React.ReactNode }) {
 
   const startAudio = useCallback(
     async (track: Track) => {
-      if (!audioRef.current) return;
+      const audio = audioRef.current;
+      if (!audio) return;
+      const reqId = ++activeReqRef.current;
+      // Immediately stop previous audio so no stale track bleeds or overlaps during switch
+      audio.pause();
+      audio.removeAttribute('src');
+      audio.load();
+
       setCurrentTrack(track);
+      setCurrentTime(0);
+      setDuration(track.duration_sec || 0);
       setPlaybackError('');
       setIsBuffering(true);
       setResolvedTrackId(track.source === 'jiosaavn' ? track.id : '');
       setAudioQuality('');
       const resolved = await resolveAudio(track);
+      // Ignore stale response if user already tapped/swiped to another song
+      if (reqId !== activeReqRef.current || !audioRef.current) return;
       setIsBuffering(false);
-      if (!resolved.url || !audioRef.current) {
-        if (audioRef.current) {
-          audioRef.current.pause();
-          audioRef.current.removeAttribute('src');
-          audioRef.current.load();
-        }
+      if (!resolved.url) {
         setIsPlaying(false);
         setPlaybackError(`Original audio unavailable for "${track.title}"`);
         return;
@@ -224,7 +257,9 @@ export function PlayerProvider({ children }: { children: React.ReactNode }) {
       setResolvedTrackId(resolved.id);
       setAudioQuality(resolved.quality);
       audioRef.current.src = resolved.url;
-      audioRef.current.play().catch(() => setIsPlaying(false));
+      audioRef.current.play().catch(() => {
+        if (reqId === activeReqRef.current) setIsPlaying(false);
+      });
       recordStream({ ...track, audio_url: resolved.url });
     },
     [recordStream, resolveAudio],

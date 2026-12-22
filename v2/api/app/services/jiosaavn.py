@@ -63,7 +63,7 @@ def _format_bio(raw_bio: Any) -> str:
 def _unescape(value: Any, default: str = "") -> str:
     if value is None:
         return default
-    return html.unescape(str(value))
+    return html.unescape(html.unescape(str(value)))
 
 
 def _best_image(image_data: Any) -> str:
@@ -217,8 +217,12 @@ NOISE_TERMS = (
     "sped up", "nightcore", "ambient version", "backing track", "sing along",
     "accompaniment", "minus one", "originally performed", "originally perfomed",
     "made famous by", "lullaby", "music box", "mashup", "parody",
-    "piano version", "guitar cover", "cover version", "lofi flip",
-    "soundalike", "techno", "hardstyle", "slap house",
+    "piano version", "guitar cover", "cover version", "acoustic cover",
+    "lofi flip", "lofi mix", "lofi", "lo-fi", "(piano)", "[piano]",
+    "piano cover", "cover by", "remix by", "dj remix", "demon hunters",
+    "soundalike", "techno", "hardstyle", "slap house", "bass boosted",
+    "chopped", "screwed", "biography (ai)", "ai version", "string ensemble",
+    "string quartet", "performs ",
 )
 
 GENRE_LANG_HINTS = {
@@ -302,6 +306,24 @@ def _clean_text(s: str) -> str:
     return re.sub(r"[^a-z0-9\s]", " ", s.lower()).strip()
 
 
+def _is_noisy_track(track: Track, query: str = "") -> bool:
+    q_lower = (query or "").lower()
+    meta_blob = f"{track.title} {track.artist_name} {track.album_name}".lower()
+    for term in NOISE_TERMS:
+        if term in meta_blob and term not in q_lower:
+            return True
+    return False
+
+
+def _is_noisy_album(album: AlbumSummary, query: str = "") -> bool:
+    q_lower = (query or "").lower()
+    meta_blob = f"{album.title} {album.artist_name}".lower()
+    for term in NOISE_TERMS:
+        if term in meta_blob and term not in q_lower:
+            return True
+    return False
+
+
 def _score_track(track: Track, query: str, preferred_langs: list[str] | None = None) -> float:
     q = _clean_text(query)
     title = _clean_text(track.title)
@@ -329,12 +351,13 @@ def _score_track(track: Track, query: str, preferred_langs: list[str] | None = N
         score += 22.0
 
     # Demote noisy edits/karaoke/covers across title, artist, AND album unless user explicitly asked for them
-    meta_blob = f"{track.title} {track.artist_name} {track.album_name}".lower()
-    q_lower = query.lower()
-    for term in NOISE_TERMS:
-        if term in meta_blob and term not in q_lower:
-            score -= 150.0
-            break
+    if _is_noisy_track(track, query):
+        score -= 200.0
+
+    # Prefer original movie/studio albums over "Best Of" / "Greatest Hits" compilation covers
+    alb_l = (track.album_name or "").lower()
+    if any(tag in alb_l for tag in ("best of", "greatest hits", "collection", "top hits", "superhits")):
+        score -= 30.0
 
     return score
 
@@ -418,7 +441,9 @@ class JioSaavnClient:
         raw_list = (data or {}).get("data", {}).get("results", []) if data else []
         if not isinstance(raw_list, list):
             return []
-        tracks = _dedup_tracks([normalize_track(r, quality) for r in raw_list if isinstance(r, dict)])
+        raw_tracks = _dedup_tracks([normalize_track(r, quality) for r in raw_list if isinstance(r, dict)])
+        # Strictly exclude karaoke / instrumental / ambient / nightcore / cover junk unless explicitly queried
+        tracks = [t for t in raw_tracks if t.audio_url and not _is_noisy_track(t, query)]
         tracks.sort(key=lambda t: _score_track(t, query, preferred_langs), reverse=True)
         return tracks[:limit]
 
@@ -429,7 +454,8 @@ class JioSaavnClient:
         raw_list = (data or {}).get("data", []) if data else []
         if not isinstance(raw_list, list):
             return []
-        return _dedup_tracks([normalize_track(r, quality) for r in raw_list if isinstance(r, dict)])[:limit]
+        raw_tracks = _dedup_tracks([normalize_track(r, quality) for r in raw_list if isinstance(r, dict)])
+        return [t for t in raw_tracks if t.audio_url and not _is_noisy_track(t)][:limit]
 
     async def get_lyrics(self, song_id: str) -> dict[str, Any]:
         if not song_id:
@@ -461,7 +487,10 @@ class JioSaavnClient:
         raw_list = (data or {}).get("data", {}).get("results", []) if data else []
         if not isinstance(raw_list, list):
             return []
-        albums = [normalize_album(r) for r in raw_list if isinstance(r, dict) and r.get("id")]
+        albums = [
+            al for al in (normalize_album(r) for r in raw_list if isinstance(r, dict) and r.get("id"))
+            if not _is_noisy_album(al, query)
+        ]
         albums.sort(key=lambda al: _score_named_item(al.title, query), reverse=True)
         return albums[:limit]
 
@@ -489,8 +518,14 @@ class JioSaavnClient:
         raw = (data or {}).get("data")
         if not isinstance(raw, dict):
             return None
-        top_tracks = [normalize_track(s, quality) for s in (raw.get("topSongs") or []) if isinstance(s, dict)]
-        top_albums = [normalize_album(a) for a in (raw.get("topAlbums") or []) if isinstance(a, dict)]
+        top_tracks = [
+            t for t in (normalize_track(s, quality) for s in (raw.get("topSongs") or []) if isinstance(s, dict))
+            if t.audio_url and not _is_noisy_track(t)
+        ]
+        top_albums = [
+            al for al in (normalize_album(a) for a in (raw.get("topAlbums") or []) if isinstance(a, dict))
+            if not _is_noisy_album(al)
+        ]
         return ArtistDetail(
             id=artist_id,
             name=_unescape(raw.get("name") or raw.get("title"), "Unknown Artist"),
