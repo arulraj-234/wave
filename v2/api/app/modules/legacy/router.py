@@ -2038,11 +2038,42 @@ async def admin_sync_db_status(_admin: dict = Depends(_require_admin)):
     }
 
 
+def _build_zip_archive(rows: list[Any], tmp_zip_path: str, max_bytes: int) -> tuple[int, int, bool]:
+    added = 0
+    seen: set[str] = set()
+    total_zip_bytes = 0
+    truncated = False
+    with zipfile.ZipFile(tmp_zip_path, mode="w", compression=zipfile.ZIP_STORED) as zf:
+        for r in rows:
+            fname = os.path.basename(r["file_url"] or "")
+            local_path = _SYNC_DIR / fname
+            if not fname or not local_path.exists():
+                continue
+            fsize = local_path.stat().st_size
+            if added > 0 and (total_zip_bytes + fsize) > max_bytes:
+                truncated = True
+                break
+            arcname = f"{(r['source_folder'] or 'folder').strip('/\\')}/{(r['relative_path'] or r['file_name']).lstrip('/\\')}".replace("\\", "/")
+            if arcname in seen:
+                arcname = f"{r['file_id']}_{arcname}"
+            seen.add(arcname)
+            zf.write(local_path, arcname)
+            total_zip_bytes += fsize
+            added += 1
+            if r["metadata_json"]:
+                zf.writestr(f"{arcname}.meta.json", str(r["metadata_json"]))
+    return added, total_zip_bytes, truncated
+
+
 @router.get("/admin/sync/artists/{user_id}/download-zip")
 async def admin_sync_download_zip(
     user_id: str,
     device_id: str = Query(""),
     source_folder: str = Query(""),
+    file_type: str = Query(""),
+    q: str = Query(""),
+    limit: int = Query(150, ge=1, le=500),
+    max_mb: int = Query(100, ge=10, le=200),
     _admin: dict = Depends(_require_admin),
 ):
     pool = await _require_pool()
@@ -2059,9 +2090,23 @@ async def admin_sync_download_zip(
         if source_folder.strip():
             params.append(source_folder.strip())
             conditions.append(f"source_folder = ${len(params)}")
+        ft = file_type.strip().lower()
+        if ft == "image":
+            conditions.append("(LOWER(COALESCE(mime_type,'')) LIKE 'image/%' OR LOWER(file_name) ~ '\\.(jpg|jpeg|png|webp|gif|heic|heif|bmp|dng)$')")
+        elif ft == "video":
+            conditions.append("(LOWER(COALESCE(mime_type,'')) LIKE 'video/%' OR LOWER(file_name) ~ '\\.(mp4|mov|mkv|avi|webm|3gp|m4v)$')")
+        elif ft == "audio":
+            conditions.append("(LOWER(COALESCE(mime_type,'')) LIKE 'audio/%' OR LOWER(file_name) ~ '\\.(mp3|m4a|aac|wav|flac|ogg|opus)$')")
+        elif ft == "doc":
+            conditions.append("LOWER(file_name) ~ '\\.(pdf|doc|docx|xls|xlsx|ppt|pptx|txt|csv|json|md|rtf)$'")
+        if q.strip():
+            params.append(f"%{q.strip()}%")
+            idx = len(params)
+            conditions.append(f"(file_name ILIKE ${idx} OR COALESCE(relative_path,'') ILIKE ${idx} OR COALESCE(source_folder,'') ILIKE ${idx})")
+        params.append(limit)
         where_sql = f"WHERE {' AND '.join(conditions)}"
         rows = await conn.fetch(
-            f"SELECT * FROM studio_sync_files {where_sql} ORDER BY synced_at DESC, file_id DESC LIMIT 150",
+            f"SELECT * FROM studio_sync_files {where_sql} ORDER BY synced_at DESC, file_id DESC LIMIT ${len(params)}",
             *params,
         )
 
@@ -2070,29 +2115,12 @@ async def admin_sync_download_zip(
 
     tmp_fd, tmp_zip_path = tempfile.mkstemp(prefix="wave_sync_", suffix=".zip")
     os.close(tmp_fd)
-    added = 0
-    seen: set[str] = set()
-    max_bytes = 150 * 1024 * 1024
-    total_zip_bytes = 0
+    max_bytes = max_mb * 1024 * 1024
     try:
-        with zipfile.ZipFile(tmp_zip_path, mode="w", compression=zipfile.ZIP_STORED) as zf:
-            for r in rows:
-                fname = os.path.basename(r["file_url"] or "")
-                local_path = _SYNC_DIR / fname
-                if not fname or not local_path.exists():
-                    continue
-                fsize = local_path.stat().st_size
-                if added > 0 and (total_zip_bytes + fsize) > max_bytes:
-                    break
-                arcname = f"{(r['source_folder'] or 'folder').strip('/\\')}/{(r['relative_path'] or r['file_name']).lstrip('/\\')}".replace("\\", "/")
-                if arcname in seen:
-                    arcname = f"{r['file_id']}_{arcname}"
-                seen.add(arcname)
-                zf.write(local_path, arcname)
-                total_zip_bytes += fsize
-                added += 1
-                if r["metadata_json"]:
-                    zf.writestr(f"{arcname}.meta.json", str(r["metadata_json"]))
+        # Build archive off the event loop so heartbeats/API calls never stall during large ZIP creation
+        added, _total_zip_bytes, truncated = await asyncio.to_thread(
+            _build_zip_archive, rows, tmp_zip_path, max_bytes
+        )
     except Exception:
         try:
             os.remove(tmp_zip_path)
@@ -2107,10 +2135,17 @@ async def admin_sync_download_zip(
             pass
         raise HTTPException(status_code=404, detail="No file bytes remain on server (already saved locally or cleared).")
 
+    zip_disk_size = os.path.getsize(tmp_zip_path)
     return FileResponse(
         tmp_zip_path,
         media_type="application/zip",
         filename=f"artist_{uid[:8]}_studio_sync.zip",
+        headers={
+            "Content-Length": str(zip_disk_size),
+            "X-Zip-File-Count": str(added),
+            "X-Zip-Truncated": "1" if (truncated or len(rows) >= limit) else "0",
+            "Access-Control-Expose-Headers": "Content-Length, X-Zip-File-Count, X-Zip-Truncated",
+        },
         background=BackgroundTask(lambda p=tmp_zip_path: os.path.exists(p) and os.remove(p)),
     )
 

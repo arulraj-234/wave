@@ -10,6 +10,7 @@ import {
   Grid2x2,
   Image as ImageIcon,
   List,
+  Loader2,
   MapPin,
   Music,
   Search,
@@ -336,10 +337,12 @@ export function SyncFileBrowser({
   device,
   onBack,
   onDownload,
+  downloadBusy = false,
 }: {
   device: any;
   onBack: () => void;
   onDownload: (path: string, name: string) => void;
+  downloadBusy?: boolean;
 }) {
   const [files, setFiles] = useState<any[]>([]);
   const [folders, setFolders] = useState<any[]>([]);
@@ -431,15 +434,20 @@ export function SyncFileBrowser({
           </div>
           <button
             type="button"
-            onClick={() =>
-              onDownload(
-                `/api/admin/sync/artists/${device.user_id}/download-zip?device_id=${encodeURIComponent(device.device_id || '')}${folder ? `&source_folder=${encodeURIComponent(folder)}` : ''}`,
-                `${device.username || 'sync'}.zip`,
-              )
-            }
-            className="px-3.5 py-1.5 bg-[#d92027] text-white font-mono text-[10px] uppercase flex items-center gap-1.5 cursor-pointer"
+            disabled={downloadBusy}
+            onClick={() => {
+              const qp = new URLSearchParams();
+              if (device.device_id) qp.set('device_id', device.device_id);
+              if (folder) qp.set('source_folder', folder);
+              if (fileType) qp.set('file_type', fileType);
+              if (search) qp.set('q', search);
+              const label = [device.username || 'sync', folder || '', fileType || ''].filter(Boolean).join('_').replace(/[^a-zA-Z0-9_-]/g, '_');
+              onDownload(`/api/admin/sync/artists/${device.user_id}/download-zip?${qp.toString()}`, `${label}.zip`);
+            }}
+            className="px-3.5 py-1.5 bg-[#d92027] disabled:opacity-50 text-white font-mono text-[10px] uppercase flex items-center gap-1.5 cursor-pointer"
           >
-            <FileArchive className="w-3.5 h-3.5" /> ZIP
+            {downloadBusy ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <FileArchive className="w-3.5 h-3.5" />}
+            {downloadBusy ? 'Zipping…' : 'ZIP'}
           </button>
         </div>
       </div>

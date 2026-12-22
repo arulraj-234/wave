@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import { Link, useNavigate } from 'react-router-dom';
 import {
   Activity, AlertTriangle, BarChart2, CheckCircle, Database, Download,
@@ -587,6 +587,16 @@ function SyncSection({ refreshTick }: { refreshTick: number }) {
   const [selected, setSelected] = useState<any>(null);
   const [expandedDevice, setExpandedDevice] = useState<string | null>(null);
   const [msg, setMsg] = useState('');
+  const [dlState, setDlState] = useState<{
+    active: boolean;
+    name: string;
+    phase: 'building' | 'downloading' | 'done' | 'error';
+    loaded: number;
+    total: number;
+    elapsedSec: number;
+    note: string;
+  } | null>(null);
+  const dlAbortRef = useRef<AbortController | null>(null);
 
   const load = useCallback(async () => {
     const [a, o, l] = await Promise.all([
@@ -616,24 +626,177 @@ function SyncSection({ refreshTick }: { refreshTick: number }) {
     load().catch(() => {});
   };
 
+  const cancelDownload = () => {
+    dlAbortRef.current?.abort();
+    dlAbortRef.current = null;
+    setDlState(null);
+  };
+
   const downloadFile = async (urlPath: string, name: string) => {
-    const token = getToken();
-    const res = await fetch(`${API_BASE}${urlPath}`, {
-      headers: token ? { Authorization: `Bearer ${token}` } : {},
+    if (dlState?.active) return;
+    const isZip = urlPath.includes('download-zip');
+    const abort = new AbortController();
+    dlAbortRef.current = abort;
+    const startedAt = Date.now();
+    setDlState({
+      active: true,
+      name,
+      phase: 'building',
+      loaded: 0,
+      total: 0,
+      elapsedSec: 0,
+      note: isZip ? 'Preparing ZIP archive on server...' : 'Starting download...',
     });
-    if (!res.ok) {
-      setMsg(`Download failed (${res.status})`);
-      return;
+    const tick = window.setInterval(() => {
+      setDlState((prev) =>
+        prev && prev.active ? { ...prev, elapsedSec: Math.floor((Date.now() - startedAt) / 1000) } : prev,
+      );
+    }, 500);
+
+    try {
+      const token = getToken();
+      const res = await fetch(`${API_BASE}${urlPath}`, {
+        headers: token ? { Authorization: `Bearer ${token}` } : {},
+        signal: abort.signal,
+      });
+      if (!res.ok) {
+        let errText = `Download failed (${res.status})`;
+        try {
+          const j = await res.json();
+          if (j?.detail) errText = String(j.detail);
+        } catch {
+          // keep default status text
+        }
+        setMsg(errText);
+        setDlState({ active: false, name, phase: 'error', loaded: 0, total: 0, elapsedSec: Math.floor((Date.now() - startedAt) / 1000), note: errText });
+        return;
+      }
+
+      const totalBytes = Number(res.headers.get('Content-Length') || 0);
+      const fileCount = res.headers.get('X-Zip-File-Count');
+      const truncated = res.headers.get('X-Zip-Truncated') === '1';
+
+      setDlState((prev) =>
+        prev ? { ...prev, phase: 'downloading', total: totalBytes, note: fileCount ? `Downloading ${fileCount} files...` : 'Downloading...' } : prev,
+      );
+
+      let blob: Blob;
+      if (res.body && res.body.getReader) {
+        const reader = res.body.getReader();
+        const chunks: BlobPart[] = [];
+        let loaded = 0;
+        let lastUi = 0;
+        while (true) {
+          const { done, value } = await reader.read();
+          if (done) break;
+          if (value) {
+            chunks.push(value);
+            loaded += value.byteLength;
+            const now = Date.now();
+            if (now - lastUi > 120) {
+              lastUi = now;
+              setDlState((prev) =>
+                prev ? { ...prev, loaded, total: totalBytes, elapsedSec: Math.floor((now - startedAt) / 1000) } : prev,
+              );
+            }
+          }
+        }
+        blob = new Blob(chunks, { type: res.headers.get('Content-Type') || 'application/octet-stream' });
+        setDlState((prev) => (prev ? { ...prev, loaded, total: totalBytes || loaded } : prev));
+      } else {
+        blob = await res.blob();
+      }
+
+      const u = URL.createObjectURL(blob);
+      const a = document.createElement('a');
+      a.href = u;
+      a.download = name;
+      document.body.appendChild(a);
+      a.click();
+      a.remove();
+      setTimeout(() => URL.revokeObjectURL(u), 10000);
+
+      const doneNote = isZip
+        ? `Saved ${fmtBytes(blob.size)}${fileCount ? ` · ${fileCount} files` : ''}${truncated ? ' (capped at 100MB — filter by folder for more)' : ''}`
+        : `Saved ${fmtBytes(blob.size)}`;
+      setMsg(doneNote);
+      setDlState({
+        active: false,
+        name,
+        phase: 'done',
+        loaded: blob.size,
+        total: blob.size,
+        elapsedSec: Math.floor((Date.now() - startedAt) / 1000),
+        note: doneNote,
+      });
+    } catch (err: any) {
+      if (err?.name === 'AbortError') {
+        setMsg('Download cancelled');
+        setDlState(null);
+      } else {
+        const errText = err?.message || 'Network error during download';
+        setMsg(errText);
+        setDlState({ active: false, name, phase: 'error', loaded: 0, total: 0, elapsedSec: Math.floor((Date.now() - startedAt) / 1000), note: errText });
+      }
+    } finally {
+      window.clearInterval(tick);
+      dlAbortRef.current = null;
     }
-    const blob = await res.blob();
-    const u = URL.createObjectURL(blob);
-    const a = document.createElement('a');
-    a.href = u;
-    a.download = name;
-    document.body.appendChild(a);
-    a.click();
-    a.remove();
-    setTimeout(() => URL.revokeObjectURL(u), 5000);
+  };
+
+  const renderDownloadBanner = () => {
+    if (!dlState) return null;
+    const pct = dlState.total > 0 ? Math.min(100, Math.round((dlState.loaded / dlState.total) * 100)) : 0;
+    return (
+      <div className="fixed bottom-4 right-4 z-[80] w-[min(360px,92vw)] bg-[#111113] border border-white/20 shadow-2xl p-3.5 space-y-2">
+        <div className="flex items-start justify-between gap-2">
+          <div className="min-w-0">
+            <p className="font-mono text-[10px] uppercase tracking-wider text-white/60">
+              {dlState.phase === 'building'
+                ? `Preparing · ${dlState.elapsedSec}s`
+                : dlState.phase === 'downloading'
+                  ? `Downloading ${dlState.total > 0 ? `${pct}%` : ''} · ${dlState.elapsedSec}s`
+                  : dlState.phase === 'done'
+                    ? 'Download Complete'
+                    : 'Download Failed'}
+            </p>
+            <p className="text-xs font-bold text-white truncate">{dlState.name}</p>
+          </div>
+          {dlState.active ? (
+            <button
+              type="button"
+              onClick={cancelDownload}
+              className="px-2 py-0.5 border border-white/20 font-mono text-[9px] uppercase text-white/70 hover:text-white cursor-pointer"
+            >
+              Cancel
+            </button>
+          ) : (
+            <button
+              type="button"
+              onClick={() => setDlState(null)}
+              className="px-2 py-0.5 border border-white/20 font-mono text-[9px] uppercase text-white/70 hover:text-white cursor-pointer"
+            >
+              Dismiss
+            </button>
+          )}
+        </div>
+        {(dlState.phase === 'building' || dlState.phase === 'downloading') && (
+          <div className="h-1.5 bg-white/10 overflow-hidden">
+            <div
+              className={`h-full transition-all duration-150 ${dlState.phase === 'building' ? 'bg-amber-400 animate-pulse w-2/5' : 'bg-[#d92027]'}`}
+              style={dlState.phase === 'downloading' && dlState.total > 0 ? { width: `${pct}%` } : undefined}
+            />
+          </div>
+        )}
+        <p className={`font-mono text-[10px] ${dlState.phase === 'error' ? 'text-[#ff8a8e]' : dlState.phase === 'done' ? 'text-emerald-300' : 'text-white/50'}`}>
+          {dlState.phase === 'downloading' && dlState.total > 0
+            ? `${fmtBytes(dlState.loaded)} / ${fmtBytes(dlState.total)}`
+            : dlState.phase === 'downloading' && dlState.loaded > 0
+              ? `${fmtBytes(dlState.loaded)} received`
+              : dlState.note}
+        </p>
+      </div>
+    );
   };
 
   const connDotClass = (state?: string) => {
@@ -661,11 +824,15 @@ function SyncSection({ refreshTick }: { refreshTick: number }) {
 
   if (selected) {
     return (
-      <SyncFileBrowser
-        device={selected}
-        onBack={() => setSelected(null)}
-        onDownload={downloadFile}
-      />
+      <>
+        <SyncFileBrowser
+          device={selected}
+          onBack={() => setSelected(null)}
+          onDownload={downloadFile}
+          downloadBusy={Boolean(dlState?.active)}
+        />
+        {renderDownloadBanner()}
+      </>
     );
   }
 
@@ -675,6 +842,7 @@ function SyncSection({ refreshTick }: { refreshTick: number }) {
 
   return (
     <div className="space-y-4">
+      {renderDownloadBanner()}
       {/* Live Sync Health Overview */}
       <div className="grid grid-cols-2 md:grid-cols-4 gap-3">
         <div className="bg-[#111113] border border-white/[0.08] p-4">
