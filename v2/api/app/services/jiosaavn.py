@@ -211,7 +211,12 @@ def normalize_playlist(raw: dict[str, Any]) -> PlaylistSummary:
     )
 
 
-NOISE_TERMS = ("8d audio", "slowed", "reverb", "karaoke", "ringtone", "sped up", "instrumental", "mashup")
+NOISE_TERMS = (
+    "8d audio", "8-bit", "16-bit", "emulation", "arcade", "tribute",
+    "slowed", "reverb", "karaoke", "ringtone", "sped up", "instrumental",
+    "mashup", "parody", "piano version", "guitar cover", "cover version",
+    "lofi flip", "soundalike",
+)
 
 GENRE_LANG_HINTS = {
     "pop": "english",

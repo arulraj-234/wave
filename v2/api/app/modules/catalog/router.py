@@ -104,6 +104,37 @@ async def _load_originals(limit: int = 12) -> list[Track]:
     ]
 
 
+INDIC_LANGS = {"hindi", "punjabi", "tamil", "telugu", "malayalam", "kannada", "bengali", "marathi", "gujarati", "bhojpuri"}
+
+GENRE_SEARCH_MAP: dict[str, tuple[str, str]] = {
+    # genre_lower -> (source: 'deezer'|'jiosaavn', clean query)
+    "k-pop": ("deezer", "k-pop hits"),
+    "kpop": ("deezer", "k-pop hits"),
+    "j-pop": ("deezer", "j-pop hits"),
+    "jpop": ("deezer", "j-pop hits"),
+    "pop": ("deezer", "pop hits"),
+    "r&b": ("deezer", "r&b hits"),
+    "rnb": ("deezer", "r&b hits"),
+    "hip-hop": ("deezer", "hip hop hits"),
+    "hip hop": ("deezer", "hip hop hits"),
+    "rap": ("deezer", "rap hits"),
+    "rock": ("deezer", "rock hits"),
+    "metal": ("deezer", "metal hits"),
+    "edm": ("deezer", "electronic dance hits"),
+    "phonk": ("deezer", "phonk"),
+    "indie": ("deezer", "indie chill"),
+    "lo-fi": ("deezer", "lofi beats"),
+    "lofi": ("deezer", "lofi beats"),
+    "blues": ("deezer", "blues classics"),
+    "jazz": ("deezer", "jazz essentials"),
+    "bollywood": ("jiosaavn", "bollywood top hits"),
+    "punjabi": ("jiosaavn", "punjabi top hits"),
+    "hindi": ("jiosaavn", "hindi top hits"),
+    "tamil": ("jiosaavn", "tamil top hits"),
+    "telugu": ("jiosaavn", "telugu top hits"),
+}
+
+
 @router.get("/home", response_model=HomeFeed)
 async def get_home(
     mood: str | None = Query(default=None, max_length=40),
@@ -111,7 +142,7 @@ async def get_home(
 ):
     uid = current_user["sub"] if current_user else None
     mood_key = (mood or "").strip().lower()
-    cache_key = f"home_v3:{uid or 'guest'}:{mood_key or 'all'}"
+    cache_key = f"home_v4:{uid or 'guest'}:{mood_key or 'all'}"
 
     # 1. Fast in-memory check (SWR)
     mem_entry = catalog_cache.get_entry(cache_key)
@@ -132,51 +163,270 @@ async def get_home(
         if row:
             data = row["payload"] if isinstance(row["payload"], dict) else json.loads(row["payload"])
             feed = HomeFeed(**data)
-            catalog_cache.set(cache_key, feed, ttl_seconds=1800 if row["is_fresh"] else 1)
-            if not row["is_fresh"]:
-                asyncio.create_task(_refresh_home_cache(uid, cache_key, mood_key or None))
-            return feed
+            healthy = len(feed.trending_tracks) >= 6 and len(feed.featured_playlists) >= 4
+            if healthy:
+                catalog_cache.set(cache_key, feed, ttl_seconds=1800 if row["is_fresh"] else 1)
+                if not row["is_fresh"]:
+                    asyncio.create_task(_refresh_home_cache(uid, cache_key, mood_key or None))
+                return feed
 
-    # 3. Cold build (parallel httpx + Kepo Originals)
+    # 3. Cold build (parallel Deezer + JioSaavn + Kepo Originals)
     return await _refresh_home_cache(uid, cache_key, mood_key or None)
 
 
+def _dedup_by_key(items: list, key_fn):
+    seen = set()
+    out = []
+    for item in items:
+        k = key_fn(item)
+        if not k or k in seen:
+            continue
+        seen.add(k)
+        out.append(item)
+    return out
+
+
+async def _build_artist_mix(name: str, quality: str):
+    """Return (ArtistSummary|None, top_tracks, albums) using Deezer HD first, JioSaavn fallback."""
+    dz_matches, js_matches = await asyncio.gather(
+        deezer_client.search_artists(name, limit=1),
+        saavn_client.search_artists(name, limit=1),
+    )
+    artist = None
+    tracks = []
+    albums = []
+    if dz_matches:
+        dz_a = dz_matches[0]
+        artist = dz_a
+        tracks, albums = await asyncio.gather(
+            deezer_client.get_artist_top_tracks(dz_a.id, limit=12),
+            deezer_client.get_artist_albums(dz_a.id, limit=4),
+        )
+    if not tracks and js_matches:
+        js_a = js_matches[0]
+        if artist is None:
+            artist = js_a
+        detail = await saavn_client.get_artist(js_a.id, quality=quality)
+        if detail:
+            tracks = detail.top_tracks[:12]
+            if not albums:
+                albums = detail.top_albums[:4]
+            if not artist.image and detail.image:
+                artist = js_a
+    if not tracks:
+        candidates = await saavn_client.search_tracks(name, limit=16, quality=quality)
+        name_l = name.strip().lower()
+        # Filter out emulation/tribute spam and require artist name match for artist mixes
+        clean = [
+            t for t in candidates
+            if name_l in (t.artist_name or "").lower()
+            and not any(bad in (t.title or "").lower() for bad in ("8-bit", "16-bit", "emulation", "arcade", "karaoke", "tribute", "ringtone"))
+        ]
+        tracks = clean[:12]
+    return artist, tracks, albums
+
+
+async def _build_genre_mix(genre: str, quality: str):
+    g_key = genre.strip().lower()
+    source, query = GENRE_SEARCH_MAP.get(g_key, ("deezer", f"{g_key} hits"))
+    if source == "jiosaavn":
+        tracks = await saavn_client.search_tracks(query, limit=12, quality=quality)
+        playlists = await saavn_client.search_playlists(query, limit=4)
+        if len(tracks) < 6:
+            extra = await deezer_client.search_tracks(genre, limit=12)
+            tracks = _dedup_by_key(tracks + extra, lambda t: re.sub(r"[^a-z0-9]", "", t.title.lower()))
+        return tracks[:12], playlists
+    tracks, playlists = await asyncio.gather(
+        deezer_client.search_tracks(query, limit=12),
+        deezer_client.search_playlists(query, limit=4),
+    )
+    if len(tracks) < 6:
+        extra = await saavn_client.search_tracks(f"{genre} hits", limit=12, quality=quality)
+        tracks = _dedup_by_key(tracks + extra, lambda t: re.sub(r"[^a-z0-9]", "", t.title.lower()))
+    return tracks[:12], playlists
+
+
 async def _refresh_home_cache(uid: str | None, cache_key: str, mood: str | None = None) -> HomeFeed:
+    from app.schemas.media import HomeMix
+
     genres, artists, languages, seed_tracks, quality = await _load_user_tastes(uid)
     effective_langs = infer_languages(languages, genres, artists)
-    use_deezer_global = not mood and (not effective_langs or effective_langs[0] == "english")
+    indic_langs = [l for l in effective_langs if l in INDIC_LANGS]
+    has_indic = bool(indic_langs)
+    has_global = any(l not in INDIC_LANGS for l in effective_langs) or not effective_langs
 
-    if use_deezer_global:
-        feed, originals, dz_chart = await asyncio.gather(
-            saavn_client.build_home_feed(genres, artists, languages, seed_tracks, quality, mood=mood),
-            _load_originals(12),
+    # Mood filter path: clean Deezer + optional Indic JioSaavn blend
+    if mood:
+        mood_tasks = [
+            deezer_client.search_playlists(mood, limit=10),
+            deezer_client.search_tracks(f"{mood} vibes", limit=20),
             deezer_client.get_global_chart(),
-        )
-        # Blend clean global Deezer charts when user is English/global
-        if dz_chart.get("artists"):
-            seen_a = {a.name.lower() for a in feed.featured_artists}
-            merged_a = list(feed.featured_artists)
-            for a in dz_chart["artists"]:
-                if a.name.lower() not in seen_a:
-                    seen_a.add(a.name.lower())
-                    merged_a.append(a)
-            feed.featured_artists = merged_a[:12]
-        if dz_chart.get("albums"):
-            feed.new_releases = dz_chart["albums"][:10]
-        if dz_chart.get("playlists") and not genres:
-            feed.featured_playlists = dz_chart["playlists"][:12]
-        if dz_chart.get("tracks") and not genres:
-            feed.trending_tracks = dz_chart["tracks"][:20]
-    else:
-        feed, originals = await asyncio.gather(
-            saavn_client.build_home_feed(genres, artists, languages, seed_tracks, quality, mood=mood),
             _load_originals(12),
+        ]
+        if has_indic:
+            mood_tasks.append(saavn_client.search_playlists(f"{indic_langs[0]} {mood}", limit=6))
+            mood_tasks.append(saavn_client.search_tracks(f"{indic_langs[0]} {mood}", limit=12, quality=quality))
+        results = await asyncio.gather(*mood_tasks, return_exceptions=True)
+        dz_pl = results[0] if isinstance(results[0], list) else []
+        dz_tr = results[1] if isinstance(results[1], list) else []
+        dz_chart = results[2] if isinstance(results[2], dict) else {}
+        originals = results[3] if isinstance(results[3], list) else []
+        js_pl = results[4] if len(results) > 4 and isinstance(results[4], list) else []
+        js_tr = results[5] if len(results) > 5 and isinstance(results[5], list) else []
+
+        merged_pl = _dedup_by_key(js_pl + dz_pl + (dz_chart.get("playlists") or []), lambda p: p.title.lower())
+        merged_tr = _dedup_by_key(js_tr + dz_tr + (dz_chart.get("tracks") or []), lambda t: re.sub(r"[^a-z0-9]", "", t.title.lower()))
+        mixes = [HomeMix(key=f"mood_{mood}", title=f"{mood.title()} Mix", type="mood", tracks=merged_tr[:12])] if merged_tr else []
+        feed = HomeFeed(
+            featured_artists=(dz_chart.get("artists") or [])[:12],
+            featured_playlists=merged_pl[:12],
+            trending_tracks=merged_tr[:20],
+            new_releases=(dz_chart.get("albums") or [])[:12],
+            mixes=mixes,
+            originals=originals,
         )
-    feed.originals = originals
-    catalog_cache.set(cache_key, feed, ttl_seconds=1800, stale_seconds=7200)
+    else:
+        # Personalized multi-source home: NEVER starve any section or prepend bad language prefixes!
+        target_artists = artists[:4] if artists else ["The Weeknd", "Arijit Singh", "Taylor Swift", "Billie Eilish"]
+        target_genres = genres[:3] if genres else (["Pop", "Bollywood"] if has_indic else ["Pop", "Indie"])
+
+        coros = [
+            deezer_client.get_global_chart(),
+            _load_originals(12),
+        ]
+        # Artist mixes & HD profiles
+        artist_coros = [_build_artist_mix(name, quality) for name in target_artists]
+        genre_coros = [_build_genre_mix(g, quality) for g in target_genres]
+        radio_coro = (
+            saavn_client.get_song_suggestions(seed_tracks[0]["id"], limit=12, quality=quality)
+            if seed_tracks else None
+        )
+        indic_pl_coro = (
+            saavn_client.search_playlists(f"{indic_langs[0]} top hits", limit=8)
+            if has_indic else None
+        )
+        indic_tr_coro = (
+            saavn_client.search_tracks(f"{indic_langs[0]} trending songs", limit=12, quality=quality, preferred_langs=indic_langs)
+            if has_indic else None
+        )
+
+        gathered = await asyncio.gather(
+            *coros,
+            *artist_coros,
+            *genre_coros,
+            *([radio_coro] if radio_coro else []),
+            *([indic_pl_coro] if indic_pl_coro else []),
+            *([indic_tr_coro] if indic_tr_coro else []),
+            return_exceptions=True,
+        )
+
+        idx = 0
+        dz_chart = gathered[idx] if isinstance(gathered[idx], dict) else {}
+        idx += 1
+        originals = gathered[idx] if isinstance(gathered[idx], list) else []
+        idx += 1
+
+        featured_artists = []
+        artist_tracks_pool = []
+        artist_albums_pool = []
+        mixes: list[HomeMix] = []
+
+        for name in target_artists:
+            res = gathered[idx]
+            idx += 1
+            if isinstance(res, tuple):
+                a_obj, a_tracks, a_albums = res
+                if a_obj and getattr(a_obj, "id", ""):
+                    featured_artists.append(a_obj)
+                if a_tracks:
+                    artist_tracks_pool.extend(a_tracks[:5])
+                    # Turn top chosen artists into real Spotify-style mixes!
+                    if artists and len(mixes) < 2:
+                        mixes.append(HomeMix(key=f"artist_{re.sub(r'[^a-z0-9]', '', name.lower())}", title=f"This Is {name}", type="artist", tracks=a_tracks[:12]))
+                if a_albums:
+                    artist_albums_pool.extend(a_albums[:3])
+
+        genre_playlists = []
+        for g in target_genres:
+            res = gathered[idx]
+            idx += 1
+            if isinstance(res, tuple):
+                g_tracks, g_pls = res
+                if g_pls:
+                    genre_playlists.extend(g_pls[:4])
+                if g_tracks and len(mixes) < 5:
+                    mixes.append(HomeMix(key=f"genre_{re.sub(r'[^a-z0-9]', '', g.lower())}", title=f"{g} Mix", type="genre", tracks=g_tracks[:12]))
+
+        if radio_coro:
+            radio_tracks = gathered[idx] if isinstance(gathered[idx], list) else []
+            idx += 1
+            if radio_tracks:
+                seed_label = seed_tracks[0].get("artist") or seed_tracks[0].get("title") or "Your Recent Play"
+                mixes.insert(0, HomeMix(key=f"radio_{seed_tracks[0]['id']}", title=f"Because you listened to {seed_label}", type="artist", tracks=radio_tracks[:12]))
+
+        indic_pls = []
+        if indic_pl_coro:
+            indic_pls = gathered[idx] if isinstance(gathered[idx], list) else []
+            idx += 1
+        indic_trs = []
+        if indic_tr_coro:
+            indic_trs = gathered[idx] if isinstance(gathered[idx], list) else []
+            idx += 1
+
+        # Assemble every shelf with guaranteed rich fallbacks & HD cover art
+        merged_artists = _dedup_by_key(
+            featured_artists + (dz_chart.get("artists") or []),
+            lambda a: a.name.strip().lower(),
+        )[:12]
+
+        merged_playlists = _dedup_by_key(
+            genre_playlists + indic_pls + (dz_chart.get("playlists") or []),
+            lambda p: p.title.strip().lower(),
+        )[:12]
+
+        trend_sources = (
+            (indic_trs[:6] + artist_tracks_pool[:8] + (dz_chart.get("tracks") or []))
+            if (has_indic and has_global)
+            else (indic_trs + artist_tracks_pool + (dz_chart.get("tracks") or []))
+            if has_indic
+            else (artist_tracks_pool[:10] + (dz_chart.get("tracks") or []))
+        )
+        merged_tracks = _dedup_by_key(
+            trend_sources,
+            lambda t: re.sub(r"[^a-z0-9]", "", t.title.lower()),
+        )[:20]
+
+        merged_albums = _dedup_by_key(
+            artist_albums_pool + (dz_chart.get("albums") or []),
+            lambda al: al.title.strip().lower(),
+        )
+        merged_albums.sort(key=lambda al: int(al.year) if str(al.year).isdigit() else 0, reverse=True)
+        merged_albums = merged_albums[:12]
+
+        feed = HomeFeed(
+            featured_artists=merged_artists,
+            featured_playlists=merged_playlists,
+            trending_tracks=merged_tracks,
+            new_releases=merged_albums,
+            mixes=mixes[:4],
+            originals=originals,
+        )
+
+    # NEVER poison persistent cache with empty/broken feeds!
+    is_healthy = (
+        len(feed.trending_tracks) >= 6
+        and len(feed.featured_playlists) >= 4
+        and len(feed.featured_artists) >= 4
+    )
+    catalog_cache.set(
+        cache_key,
+        feed,
+        ttl_seconds=1800 if is_healthy else 30,
+        stale_seconds=7200 if is_healthy else 60,
+    )
 
     pool = get_pool()
-    if pool:
+    if pool and is_healthy:
         try:
             async with pool.acquire() as conn:
                 await conn.execute(

@@ -77,9 +77,9 @@ export function HomePage() {
     return merged.slice(0, 12);
   }, [followingQuery.data?.artists, data?.featured_artists]);
 
-  // 2x3 "Jump Back In" quick-pick items (recent tracks first, fallback to trending + playlists)
+  // 2x3 "Jump Back In" quick-pick items (recent tracks first, fallback to personalized mixes + playlists + trending)
   const quickPicks = useMemo(() => {
-    const items: { key: string; title: string; image: string; onClick: () => void }[] = [];
+    const items: { key: string; title: string; subtitle: string; image: string; onClick: () => void }[] = [];
     const seen = new Set<string>();
 
     for (const t of recentTracks) {
@@ -90,12 +90,26 @@ export function HomePage() {
       items.push({
         key: k,
         title: t.title,
+        subtitle: t.artist_name || 'Recent',
         image: t.cover_url,
         onClick: () => playTrack(t, recentTracks),
       });
     }
 
     if (items.length < 6 && data) {
+      for (const m of data.mixes) {
+        if (items.length >= 6 || !m.tracks.length) break;
+        const k = `mix:${m.key}`;
+        if (seen.has(k)) continue;
+        seen.add(k);
+        items.push({
+          key: k,
+          title: m.title,
+          subtitle: `${m.tracks.length} tracks`,
+          image: m.tracks[0].cover_url,
+          onClick: () => playTrack(m.tracks[0], m.tracks),
+        });
+      }
       for (const pl of data.featured_playlists) {
         if (items.length >= 6) break;
         const k = `pl:${pl.id}`;
@@ -104,6 +118,7 @@ export function HomePage() {
         items.push({
           key: k,
           title: pl.title,
+          subtitle: 'Playlist',
           image: pl.cover_url,
           onClick: () => navigate(`/playlist/${pl.id}`),
         });
@@ -116,6 +131,7 @@ export function HomePage() {
         items.push({
           key: k,
           title: t.title,
+          subtitle: t.artist_name || 'Track',
           image: t.cover_url,
           onClick: () => playTrack(t, data.trending_tracks),
         });
@@ -184,9 +200,10 @@ export function HomePage() {
                 decoding="async"
                 className="w-14 h-14 object-cover bg-white/[0.06] shrink-0"
               />
-              <span className="relative z-10 text-xs md:text-sm font-semibold truncate flex-1 text-white">
-                {item.title}
-              </span>
+              <div className="relative z-10 min-w-0 flex-1">
+                <p className="text-xs md:text-sm font-semibold truncate text-white">{item.title}</p>
+                <p className="text-[10px] text-brand-muted truncate">{item.subtitle}</p>
+              </div>
               <span
                 style={{ backgroundColor: 'rgb(var(--kepo-accent))' }}
                 className="relative z-10 hidden sm:flex w-8 h-8 rounded-full text-black items-center justify-center opacity-0 group-hover:opacity-100 transition-opacity shrink-0 shadow-md"
@@ -198,28 +215,15 @@ export function HomePage() {
         </section>
       )}
 
-      {/* Recently Played */}
-      {recentTracks.length > 0 && !mood && (
-        <section className="space-y-3">
-          <h2 className="text-lg font-bold tracking-tight">Recently Played</h2>
-          <div className="flex gap-3 overflow-x-auto no-scrollbar pb-1">
-            {recentTracks.slice(0, 12).map((track) => (
-              <MediaCard
-                key={`recent:${track.source}:${track.id}`}
-                title={track.title}
-                subtitle={track.artist_name}
-                image={track.cover_url}
-                onClick={() => playTrack(track, recentTracks)}
-              />
-            ))}
-          </div>
-        </section>
-      )}
-
-      {/* Personalized Mixes (Radio & Language-Scoped Genre Mixes) */}
+      {/* Personalized Mixes (Artist & Genre Mixes built from user choices) */}
       {data?.mixes.map((mix) => (
         <section key={mix.key} className="space-y-3">
-          <h2 className="text-lg font-bold tracking-tight">{mix.title}</h2>
+          <div className="flex items-end justify-between gap-2">
+            <h2 className="text-lg font-bold tracking-tight">{mix.title}</h2>
+            <span className="text-[10px] uppercase tracking-widest text-brand-muted font-semibold">
+              {mix.type === 'artist' ? 'Artist Mix' : mix.type === 'mood' ? 'Mood Mix' : 'Made For You'}
+            </span>
+          </div>
           <div className="flex gap-3 overflow-x-auto no-scrollbar pb-1">
             {mix.tracks.map((track) => (
               <MediaCard
@@ -236,7 +240,7 @@ export function HomePage() {
 
       {/* Artists */}
       <section className="space-y-3">
-        <h2 className="text-lg font-bold tracking-tight">Artists</h2>
+        <h2 className="text-lg font-bold tracking-tight">{loggedIn && followingQuery.data?.artists?.length ? 'Your Artists' : 'Artists'}</h2>
         {isLoading ? (
           <ShelfSkeleton round />
         ) : artistsShelf.length ? (
@@ -254,30 +258,6 @@ export function HomePage() {
           </div>
         ) : (
           <EmptyState title="No artists available right now" description="Try searching for your favorite artists." />
-        )}
-      </section>
-
-      {/* Featured Playlists */}
-      <section className="space-y-3">
-        <h2 className="text-lg font-bold tracking-tight">
-          {mood ? `${mood.charAt(0).toUpperCase() + mood.slice(1)} Playlists` : 'Featured Playlists'}
-        </h2>
-        {isLoading ? (
-          <ShelfSkeleton />
-        ) : data?.featured_playlists.length ? (
-          <div className="flex gap-3 overflow-x-auto no-scrollbar pb-1">
-            {data.featured_playlists.map((pl) => (
-              <MediaCard
-                key={pl.id}
-                title={pl.title}
-                subtitle={pl.song_count ? `${pl.song_count} tracks` : 'Playlist'}
-                image={pl.cover_url}
-                onClick={() => navigate(`/playlist/${pl.id}`)}
-              />
-            ))}
-          </div>
-        ) : (
-          <EmptyState title="No playlists loaded" description="Check back shortly or search for playlists." />
         )}
       </section>
 
@@ -310,6 +290,30 @@ export function HomePage() {
         )}
       </section>
 
+      {/* Featured Playlists */}
+      <section className="space-y-3">
+        <h2 className="text-lg font-bold tracking-tight">
+          {mood ? `${mood.charAt(0).toUpperCase() + mood.slice(1)} Playlists` : 'Featured Playlists'}
+        </h2>
+        {isLoading ? (
+          <ShelfSkeleton />
+        ) : data?.featured_playlists.length ? (
+          <div className="flex gap-3 overflow-x-auto no-scrollbar pb-1">
+            {data.featured_playlists.map((pl) => (
+              <MediaCard
+                key={pl.id}
+                title={pl.title}
+                subtitle={pl.song_count ? `${pl.song_count} tracks` : 'Playlist'}
+                image={pl.cover_url}
+                onClick={() => navigate(`/playlist/${pl.id}`)}
+              />
+            ))}
+          </div>
+        ) : (
+          <EmptyState title="No playlists loaded" description="Check back shortly or search for playlists." />
+        )}
+      </section>
+
       {/* New Releases */}
       {(!isLoading && data?.new_releases.length ? true : isLoading) && (
         <section className="space-y-3">
@@ -329,6 +333,24 @@ export function HomePage() {
               ))}
             </div>
           )}
+        </section>
+      )}
+
+      {/* Recently Played */}
+      {recentTracks.length > 0 && !mood && (
+        <section className="space-y-3">
+          <h2 className="text-lg font-bold tracking-tight">Recently Played</h2>
+          <div className="flex gap-3 overflow-x-auto no-scrollbar pb-1">
+            {recentTracks.slice(0, 12).map((track) => (
+              <MediaCard
+                key={`recent:${track.source}:${track.id}`}
+                title={track.title}
+                subtitle={track.artist_name}
+                image={track.cover_url}
+                onClick={() => playTrack(track, recentTracks)}
+              />
+            ))}
+          </div>
         </section>
       )}
 
