@@ -9,7 +9,7 @@ class Settings(BaseSettings):
     database_url: str = ""
     jwt_secret: str = "kepo-v2-dev-secret-change-me"
     jwt_expire_days: int = 30
-    saavn_api_url: str = "https://wave-music-api.onrender.com/api"
+    saavn_api_url: str = "https://kepo-saavn-api.vercel.app/api"
     allowed_origins: str = "http://localhost:5173,https://wavemusic-six.vercel.app"
     supabase_url: str = ""
     supabase_publishable_key: str = ""
@@ -20,6 +20,9 @@ class Settings(BaseSettings):
     @property
     def saavn_base(self) -> str:
         base = self.saavn_api_url.rstrip("/")
+        # Avoid the US-hosted Render JioSaavn mirror where English/Western/K-Pop tracks are geo-blocked
+        if "wave-music-api.onrender.com" in base:
+            base = "https://kepo-saavn-api.vercel.app/api"
         if not base.endswith("/api"):
             base += "/api"
         return base

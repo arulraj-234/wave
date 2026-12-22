@@ -13,7 +13,7 @@ services:
       - key: ENABLE_SYNC_MODULE
         value: "false"
       - key: SAAVN_API_URL
-        value: https://wave-music-api.onrender.com/api
+        value: https://kepo-saavn-api.vercel.app/api
       - key: SUPABASE_URL
         value: https://zdemdvlajakupsrbeige.supabase.co
       - key: SUPABASE_PUBLISHABLE_KEY

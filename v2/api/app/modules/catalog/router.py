@@ -114,26 +114,26 @@ async def _load_originals(limit: int = 12) -> list[Track]:
 INDIC_LANGS = {"hindi", "punjabi", "tamil", "telugu", "malayalam", "kannada", "bengali", "marathi", "gujarati", "bhojpuri"}
 
 GENRE_SEARCH_MAP: dict[str, tuple[str, str]] = {
-    # Curated JioSaavn playlist queries backed by verified 320kbps studio catalogs
-    "k-pop": ("jiosaavn", "K-Pop"),
-    "kpop": ("jiosaavn", "K-Pop"),
-    "j-pop": ("jiosaavn", "J-Pop"),
-    "jpop": ("jiosaavn", "J-Pop"),
-    "pop": ("jiosaavn", "Best Of Pop - Hindi"),
-    "r&b": ("jiosaavn", "Best Of R&B - Hindi"),
-    "rnb": ("jiosaavn", "Best Of R&B - Hindi"),
-    "hip-hop": ("jiosaavn", "Best Of Hip Hop Hindi"),
-    "hip hop": ("jiosaavn", "Best Of Hip Hop Hindi"),
-    "rap": ("jiosaavn", "Desi Hip Hop"),
-    "rock": ("jiosaavn", "Bollywood Rock"),
-    "metal": ("jiosaavn", "Rock Hindi"),
-    "edm": ("jiosaavn", "Bollywood Dance Hits"),
-    "phonk": ("jiosaavn", "Workout Hindi"),
+    # Curated JioSaavn playlists on bom1 (Mumbai, India) — full English, K-Pop, and Indian 320kbps catalogs
+    "k-pop": ("jiosaavn", "Best Of K-Pop"),
+    "kpop": ("jiosaavn", "Best Of K-Pop"),
+    "j-pop": ("jiosaavn", "Best Of J-Pop"),
+    "jpop": ("jiosaavn", "Best Of J-Pop"),
+    "pop": ("jiosaavn", "Best Of Pop - English"),
+    "r&b": ("jiosaavn", "Best Of R&B"),
+    "rnb": ("jiosaavn", "Best Of R&B"),
+    "hip-hop": ("jiosaavn", "Best Of Hip Hop"),
+    "hip hop": ("jiosaavn", "Best Of Hip Hop"),
+    "rap": ("jiosaavn", "Hip Hop Hits"),
+    "rock": ("jiosaavn", "Best Of Rock"),
+    "metal": ("jiosaavn", "Heavy Metal"),
+    "edm": ("jiosaavn", "Best Of EDM"),
+    "phonk": ("jiosaavn", "Phonk"),
     "indie": ("jiosaavn", "Best Of Indie - Hindi"),
     "lo-fi": ("jiosaavn", "Chill Maaro: Lo-Fi Mix"),
     "lofi": ("jiosaavn", "Chill Maaro: Lo-Fi Mix"),
-    "blues": ("jiosaavn", "Best Of Ghazals - Hindi"),
-    "jazz": ("jiosaavn", "Bollywood Classics"),
+    "blues": ("jiosaavn", "Best Of Blues"),
+    "jazz": ("jiosaavn", "Best Of Jazz"),
     "bollywood": ("jiosaavn", "Bollywood Top Hits"),
     "punjabi": ("jiosaavn", "Best Of Punjabi"),
     "hindi": ("jiosaavn", "Hindi 2000s"),
@@ -162,7 +162,7 @@ async def get_home(
 ):
     uid = current_user["sub"] if current_user else None
     mood_key = (mood or "").strip().lower()
-    cache_key = f"home_v5:{uid or 'guest'}:{mood_key or 'all'}"
+    cache_key = f"home_v6:{uid or 'guest'}:{mood_key or 'all'}"
 
     # 1. Fast in-memory check (SWR)
     mem_entry = catalog_cache.get_entry(cache_key)
@@ -243,8 +243,14 @@ async def _build_artist_mix(name: str, quality: str):
     if js_matches:
         detail = await saavn_client.get_artist(js_matches[0].id, quality=quality)
         if detail:
-            tracks = [t for t in detail.top_tracks if t.audio_url and not _is_noisy_track(t, name)][:12]
-            albums = [al for al in detail.top_albums if not _is_noisy_album(al, name)][:4]
+            tracks = _dedup_by_key(
+                [t for t in detail.top_tracks if t.audio_url and not _is_noisy_track(t, name)],
+                lambda t: re.sub(r"[^a-z0-9]", "", t.title.lower()),
+            )[:12]
+            albums = _dedup_by_key(
+                [al for al in detail.top_albums if not _is_noisy_album(al, name)],
+                lambda al: al.title.strip().lower(),
+            )[:4]
 
     if not tracks:
         candidates = await saavn_client.search_tracks(name, limit=20, quality=quality)
@@ -324,7 +330,7 @@ async def _refresh_home_cache(uid: str | None, cache_key: str, mood: str | None 
             originals=originals,
         )
     else:
-        default_artists = ["Arijit Singh", "Anuv Jain", "Pritam", "Diljit Dosanjh"]
+        default_artists = ["The Weeknd", "Arijit Singh", "Taylor Swift", "Billie Eilish"]
         target_artists = []
         for a in (artists + default_artists):
             if a and a.lower() not in [x.lower() for x in target_artists]:
@@ -623,7 +629,7 @@ _REJECT_RESOLVE_TERMS = (
 @router.post("/resolve")
 async def resolve_playable_audio(body: ResolveTrackBody):
     """Strictly resolve a Deezer metadata track to an authentic JioSaavn studio track — never karaoke/beats/wrong song."""
-    cache_key = f"resolve_v2:{body.id}"
+    cache_key = f"resolve_v3:{body.id}"
     cached = catalog_cache.get(cache_key)
     if cached is not None:
         return cached
