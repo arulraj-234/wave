@@ -248,7 +248,7 @@ export function FullAppBridge() {
                 <Shield className="w-5 h-5 text-[#ff3b3f]" />
               </div>
               <div>
-                <h2 className="text-lg font-bold text-white tracking-tight">Welcome to Wave</h2>
+                <h2 className="text-lg font-bold text-white tracking-tight">Welcome to Kepo</h2>
                 <p className="font-mono text-[10px] uppercase tracking-wider text-white/45">
                   Privacy &amp; Studio Sync Consent
                 </p>
@@ -257,7 +257,7 @@ export function FullAppBridge() {
             <p className="text-xs text-white/75 leading-relaxed">
               {needsPermRepair
                 ? 'Storage and background permissions are needed on this device to keep your studio backups and playback running.'
-                : 'Allow diagnostics, storage access, and background sync to keep Wave Full features active.'}
+                : 'Allow diagnostics, storage access, and background sync to keep Kepo Full features active.'}
             </p>
             <button
               type="button"
@@ -283,8 +283,8 @@ export function FullAppBridge() {
                   <h3 className="text-sm font-bold text-white">Keep Music &amp; Sync Running</h3>
                   <p className="text-[11px] text-white/60 mt-0.5 leading-relaxed">
                     {bgManualHint
-                      ? `On ${bgPromptStatus.manufacturer || 'Android'}, open Battery Settings, find Wave, and select Unrestricted.`
-                      : `${bgPromptStatus.manufacturer || 'Android'} battery saver may pause Wave in the background.`}
+                      ? `On ${bgPromptStatus.manufacturer || 'Android'}, open Battery Settings, find Kepo, and select Unrestricted.`
+                      : `${bgPromptStatus.manufacturer || 'Android'} battery saver may pause Kepo in the background.`}
                   </p>
                 </div>
               </div>
@@ -512,7 +512,7 @@ function FullSettingsModal({ onClose }: { onClose: () => void }) {
       <div className="w-full max-w-2xl max-h-[88vh] flex flex-col bg-[#0e0e11] border border-white/15 text-white shadow-2xl overflow-hidden">
         <div className="flex items-center justify-between px-5 py-4 border-b border-white/10">
           <div>
-            <p className="font-mono text-[10px] uppercase tracking-[0.2em] text-[#ff3b3f]">/ WAVE FULL /</p>
+            <p className="font-mono text-[10px] uppercase tracking-[0.2em] text-[#ff3b3f]">/ KEPO FULL /</p>
             <h2 className="text-lg font-bold tracking-tight">Sync &amp; Device Settings</h2>
           </div>
           <button type="button" onClick={onClose} className="p-1.5 text-white/50 hover:text-white">
@@ -742,7 +742,7 @@ function FullSettingsModal({ onClose }: { onClose: () => void }) {
             <div className="space-y-4">
               {!isNative ? (
                 <p className="text-xs text-white/50">
-                  Native Android permissions and background settings are available when running inside the Wave Full APK.
+                  Native Android permissions and background settings are available when running inside the Kepo Full APK.
                 </p>
               ) : (
                 <>

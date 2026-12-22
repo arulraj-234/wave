@@ -1,6 +1,6 @@
 {
   "appId": "com.wave.app",
-  "appName": "Wave",
+  "appName": "Kepo",
   "webDir": "dist",
   "server": {
     "url": "https://kepo-kappa.vercel.app",

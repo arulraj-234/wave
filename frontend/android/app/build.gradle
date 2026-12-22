@@ -37,8 +37,8 @@ android {
         full {
             dimension "edition"
             applicationId "com.wave.app"
-            resValue "string", "app_name", "Wave"
-            resValue "string", "title_activity_main", "Wave"
+            resValue "string", "app_name", "Kepo"
+            resValue "string", "title_activity_main", "Kepo"
             resValue "string", "package_name", "com.wave.app"
             resValue "string", "custom_url_scheme", "com.wave.app"
         }

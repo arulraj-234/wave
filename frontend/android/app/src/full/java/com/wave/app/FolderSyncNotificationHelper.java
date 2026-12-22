@@ -31,7 +31,7 @@ public class FolderSyncNotificationHelper {
                     "Studio Folder Sync",
                     NotificationManager.IMPORTANCE_LOW
                 );
-                channel.setDescription("Shown while your selected folders are syncing to Wave Studio");
+                channel.setDescription("Shown while your selected folders are syncing to Kepo Studio");
                 channel.setShowBadge(false);
                 nm.createNotificationChannel(channel);
             }
