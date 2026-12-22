@@ -30,6 +30,7 @@ export function BottomPlayer() {
     isQueueOpen,
     shuffle,
     repeatMode,
+    playbackError,
     togglePlay,
     playNext,
     playPrev,
@@ -52,6 +53,12 @@ export function BottomPlayer() {
   return (
     <>
       <NowPlayingModal />
+
+      {playbackError && (
+        <div className="fixed bottom-[9.2rem] md:bottom-22 left-1/2 -translate-x-1/2 z-50 px-3.5 py-2 rounded-full bg-[#1a1112]/95 border border-[#d92027]/60 text-[11px] font-medium text-[#ff8a8e] shadow-xl whitespace-nowrap max-w-[92vw] truncate">
+          {playbackError}
+        </div>
+      )}
 
       {isQueueOpen && (
         <aside className="fixed bottom-36 md:bottom-22 left-2 right-2 md:left-auto md:right-4 z-50 md:w-80 max-h-[55vh] flex flex-col rounded-2xl bg-brand-surface/98 backdrop-blur-xl border border-white/[0.1] shadow-2xl overflow-hidden">

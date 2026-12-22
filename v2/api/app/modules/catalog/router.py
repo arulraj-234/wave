@@ -557,10 +557,45 @@ class ResolveTrackBody(BaseModel):
     duration_sec: int = 0
 
 
+def _base_clean_title(title: str) -> str:
+    stripped = re.sub(r"\(.*?\)|\[.*?\]", " ", title or "")
+    stripped = re.sub(r"\s+-\s+.*$", " ", stripped)
+    return re.sub(r"[^a-z0-9]", "", stripped.lower())
+
+
+def _artist_matches(requested_artist: str, candidate: Track) -> bool:
+    req = re.sub(r"[^a-z0-9\s]", " ", (requested_artist or "").lower()).strip()
+    if not req:
+        return True
+    req_compact = req.replace(" ", "")
+    req_tokens = [tok for tok in req.split() if len(tok) >= 2 and tok not in ("the", "and", "feat", "ft")]
+    cand_names = [candidate.artist_name or ""] + [a.name for a in (candidate.artists or [])]
+    for cname in cand_names:
+        c = re.sub(r"[^a-z0-9\s]", " ", cname.lower()).strip()
+        if not c:
+            continue
+        if req_compact in c.replace(" ", "") or c.replace(" ", "") in req_compact:
+            return True
+        if req_tokens and all(tok in c for tok in req_tokens):
+            return True
+    return False
+
+
+_REJECT_RESOLVE_TERMS = (
+    "karaoke", "instrumental", "zzang", "tribute", "8-bit", "16-bit",
+    "emulation", "arcade", "nightcore", "slowed", "reverb", "sped up",
+    "ambient version", "piano version", "guitar cover", "cover version",
+    "originally performed", "originally perfomed", "made famous by",
+    "backing track", "sing along", "accompaniment", "minus one",
+    "lullaby", "music box", "techno", "hardstyle", "slap house",
+    "ringtone", "lofi flip", "mashup", "parody", "soundalike", "acoustic cover",
+)
+
+
 @router.post("/resolve")
 async def resolve_playable_audio(body: ResolveTrackBody):
-    """Lazily resolve a Deezer metadata track to a playable JioSaavn 320kbps stream and cache globally."""
-    cache_key = f"resolve:{body.id}"
+    """Strictly resolve a Deezer metadata track to an authentic JioSaavn studio track — never karaoke/beats/wrong song."""
+    cache_key = f"resolve_v2:{body.id}"
     cached = catalog_cache.get(cache_key)
     if cached is not None:
         return cached
@@ -579,22 +614,52 @@ async def resolve_playable_audio(body: ResolveTrackBody):
 
     primary_artist = body.artist_name.split(",")[0].strip()
     query = f"{body.title} {primary_artist}".strip()
-    candidates = await saavn_client.search_tracks(query, limit=8)
-    playable = [c for c in candidates if c.audio_url]
-    if not playable:
-        raise HTTPException(status_code=404, detail="No playable stream found for this track")
+    candidates = await saavn_client.search_tracks(query, limit=12)
+
+    req_title_lower = (body.title or "").lower()
+    req_base = _base_clean_title(body.title)
+
+    authentic: list[Track] = []
+    for c in candidates:
+        if not c.audio_url:
+            continue
+        blob = f"{c.title} {c.artist_name} {c.album_name}".lower()
+        # Hard-reject karaoke / instrumental / cover / remix spam unless user explicitly asked for it
+        if any(term in blob and term not in req_title_lower for term in _REJECT_RESOLVE_TERMS):
+            continue
+        # Hard-require matching base title
+        cand_base = _base_clean_title(c.title)
+        if req_base and cand_base:
+            if req_base != cand_base and req_base not in cand_base and cand_base not in req_base:
+                continue
+        # Hard-require real artist credit match (never "By The Weeknd" in title of a karaoke album)
+        if primary_artist and not _artist_matches(primary_artist, c):
+            continue
+        # Hard-require reasonable duration match when both durations are known
+        if body.duration_sec > 0 and c.duration_sec > 0 and abs(c.duration_sec - body.duration_sec) > 25:
+            continue
+        authentic.append(c)
+
+    if not authentic:
+        raise HTTPException(
+            status_code=404,
+            detail="Original studio audio is unavailable for this track right now.",
+        )
 
     def _match_score(c: Track) -> float:
-        s = _score_track(c, query)
+        s = _score_track(c, body.title)
+        cand_base = _base_clean_title(c.title)
+        if req_base and cand_base == req_base:
+            s += 80
         if body.duration_sec > 0 and c.duration_sec > 0:
             diff = abs(c.duration_sec - body.duration_sec)
-            if diff <= 5:
-                s += 30
-            elif diff > 25:
-                s -= 25
+            if diff <= 3:
+                s += 40
+            elif diff <= 8:
+                s += 20
         return s
 
-    best = max(playable, key=_match_score)
+    best = max(authentic, key=_match_score)
     result = {
         "audio_url": best.audio_url,
         "resolved_id": best.id,

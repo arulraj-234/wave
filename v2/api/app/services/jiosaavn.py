@@ -213,9 +213,12 @@ def normalize_playlist(raw: dict[str, Any]) -> PlaylistSummary:
 
 NOISE_TERMS = (
     "8d audio", "8-bit", "16-bit", "emulation", "arcade", "tribute",
-    "slowed", "reverb", "karaoke", "ringtone", "sped up", "instrumental",
-    "mashup", "parody", "piano version", "guitar cover", "cover version",
-    "lofi flip", "soundalike",
+    "slowed", "reverb", "karaoke", "zzang", "instrumental", "ringtone",
+    "sped up", "nightcore", "ambient version", "backing track", "sing along",
+    "accompaniment", "minus one", "originally performed", "originally perfomed",
+    "made famous by", "lullaby", "music box", "mashup", "parody",
+    "piano version", "guitar cover", "cover version", "lofi flip",
+    "soundalike", "techno", "hardstyle", "slap house",
 )
 
 GENRE_LANG_HINTS = {
@@ -325,11 +328,12 @@ def _score_track(track: Track, query: str, preferred_langs: list[str] | None = N
     if preferred_langs and track.language and _matches_language(track.language, preferred_langs):
         score += 22.0
 
-    # Demote noisy edits unless user explicitly searched for them
-    raw_lower = track.title.lower()
+    # Demote noisy edits/karaoke/covers across title, artist, AND album unless user explicitly asked for them
+    meta_blob = f"{track.title} {track.artist_name} {track.album_name}".lower()
+    q_lower = query.lower()
     for term in NOISE_TERMS:
-        if term in raw_lower and term not in query.lower():
-            score -= 60.0
+        if term in meta_blob and term not in q_lower:
+            score -= 150.0
             break
 
     return score

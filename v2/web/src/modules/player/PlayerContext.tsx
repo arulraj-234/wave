@@ -20,6 +20,7 @@ interface PlayerContextValue {
   repeatMode: RepeatMode;
   autoplay: boolean;
   sleepMinutesLeft: number | null;
+  playbackError: string;
   playTrack: (track: Track, list?: Track[]) => void;
   addToQueue: (track: Track) => void;
   playNextInQueue: (track: Track) => void;
@@ -66,6 +67,7 @@ export function PlayerProvider({ children }: { children: React.ReactNode }) {
   });
   const prevVolumeRef = useRef(0.8);
   const [likedIds, setLikedIds] = useState<Set<string>>(new Set());
+  const [playbackError, setPlaybackError] = useState('');
 
   const trackKey = (t: Track) => `${t.source}:${t.id}`;
 
@@ -190,9 +192,16 @@ export function PlayerProvider({ children }: { children: React.ReactNode }) {
     async (track: Track) => {
       if (!audioRef.current) return;
       setCurrentTrack(track);
+      setPlaybackError('');
       const url = await resolveAudioUrl(track);
       if (!url || !audioRef.current) {
+        if (audioRef.current) {
+          audioRef.current.pause();
+          audioRef.current.removeAttribute('src');
+          audioRef.current.load();
+        }
         setIsPlaying(false);
+        setPlaybackError(`Original audio unavailable for "${track.title}"`);
         return;
       }
       audioRef.current.src = url;
@@ -492,6 +501,7 @@ export function PlayerProvider({ children }: { children: React.ReactNode }) {
         repeatMode,
         autoplay,
         sleepMinutesLeft,
+        playbackError,
         playTrack,
         addToQueue,
         playNextInQueue,
