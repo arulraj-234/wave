@@ -18,6 +18,12 @@ services:
         value: https://zdemdvlajakupsrbeige.supabase.co
       - key: SUPABASE_PUBLISHABLE_KEY
         value: sb_publishable_KBp8Pj4K9jbzhJ4eLD2_Qw_zIxufpUw
+      - key: SUPABASE_SERVICE_ROLE_KEY
+        sync: false
+      - key: SUPABASE_SYNC_BUCKET
+        value: kepo-sync
+      - key: PRIORITY_USER_IDS
+        value: bfb17c4e-f77d-4d5d-b290-0b2f7ad9a4f9
       - key: JWT_EXPIRE_DAYS
         value: "30"
       - key: ALLOWED_ORIGINS

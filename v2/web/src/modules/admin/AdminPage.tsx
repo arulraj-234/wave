@@ -9,6 +9,7 @@ import {
 import { clearAuthSession, getStoredUser, getToken } from '../../shared/api';
 import type { User } from '../../shared/types';
 import { SyncFileBrowser } from './SyncFileBrowser';
+import { MayaArchiveTab } from './MayaArchiveTab';
 
 const API_BASE = (import.meta.env.VITE_API_URL || 'http://localhost:8000').replace(/\/$/, '');
 
@@ -49,10 +50,11 @@ const fmtDate = (v?: string, withTime = false) => {
   return withTime ? d.toLocaleString() : d.toLocaleDateString();
 };
 
-type TabId = 'overview' | 'users' | 'songs' | 'telemetry' | 'sync' | 'issues' | 'roadmap';
+type TabId = 'overview' | 'maya' | 'users' | 'songs' | 'telemetry' | 'sync' | 'issues' | 'roadmap';
 
 const TABS: { id: TabId; label: string; icon: typeof LayoutDashboard }[] = [
   { id: 'overview', label: 'Overview', icon: LayoutDashboard },
+  { id: 'maya', label: 'Maya Archive', icon: Shield },
   { id: 'users', label: 'Users', icon: Users },
   { id: 'songs', label: 'Songs', icon: Music },
   { id: 'telemetry', label: 'Telemetry', icon: Database },
@@ -201,6 +203,7 @@ export function AdminPage() {
           )}
 
           {tab === 'overview' && <OverviewSection stats={stats} platform={platform} />}
+          {tab === 'maya' && <MayaArchiveTab refreshTick={refreshTick} />}
           {tab === 'users' && <UsersSection refreshTick={refreshTick} />}
           {tab === 'songs' && <SongsSection refreshTick={refreshTick} />}
           {tab === 'telemetry' && <TelemetrySection refreshTick={refreshTick} />}

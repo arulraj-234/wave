@@ -5,6 +5,8 @@ to run on the single existing Render deployment backed by Supabase Postgres — 
 """
 from __future__ import annotations
 
+import asyncio
+import csv
 import hashlib
 import io
 import json
@@ -18,12 +20,15 @@ import zipfile
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
+from urllib.parse import quote
 
+import httpx
 from fastapi import APIRouter, Depends, File, Form, HTTPException, Query, Request, UploadFile
-from fastapi.responses import FileResponse, JSONResponse
+from fastapi.responses import FileResponse, JSONResponse, Response, StreamingResponse
 from pydantic import BaseModel
 from starlette.background import BackgroundTask
 
+from app.core.config import get_settings
 from app.core.db import get_pool
 from app.core.security import (
     create_access_token,
@@ -734,6 +739,66 @@ def _compute_connection_state(last_seen: datetime | None) -> tuple[str, int | No
     return "offline", secs
 
 
+def _is_priority_user(uid: str) -> bool:
+    return (uid or "").strip().lower() in get_settings().priority_uid_set
+
+
+def _supabase_storage_configured() -> bool:
+    s = get_settings()
+    return bool(s.supabase_url.strip() and s.supabase_service_role_key.strip() and s.supabase_sync_bucket.strip())
+
+
+async def _upload_to_supabase_storage(object_path: str, local_path: str, mime: str) -> str | None:
+    """Upload file bytes directly to private Supabase Storage (survives Render restarts forever)."""
+    s = get_settings()
+    if not _supabase_storage_configured():
+        return None
+    base = s.supabase_url.rstrip("/")
+    bucket = s.supabase_sync_bucket.strip()
+    encoded = "/".join(quote(part, safe="") for part in object_path.split("/"))
+    url = f"{base}/storage/v1/object/{bucket}/{encoded}"
+    headers = {
+        "Authorization": f"Bearer {s.supabase_service_role_key}",
+        "apikey": s.supabase_service_role_key,
+        "Content-Type": mime or "application/octet-stream",
+        "x-upsert": "true",
+    }
+    try:
+        async with httpx.AsyncClient(timeout=httpx.Timeout(120.0, connect=10.0)) as client:
+            with open(local_path, "rb") as f:
+                data = f.read()
+            resp = await client.post(url, content=data, headers=headers)
+            if resp.status_code in (200, 201):
+                return f"supabase://{bucket}/{object_path}"
+    except Exception as exc:
+        print(f"[SupabaseStorage] Upload failed for {object_path}: {exc}")
+    return None
+
+
+async def _fetch_supabase_object_bytes(file_url: str) -> bytes | None:
+    s = get_settings()
+    if not file_url.startswith("supabase://") or not _supabase_storage_configured():
+        return None
+    rest = file_url[len("supabase://"):]
+    if "/" not in rest:
+        return None
+    bucket, obj_path = rest.split("/", 1)
+    encoded = "/".join(quote(part, safe="") for part in obj_path.split("/"))
+    url = f"{s.supabase_url.rstrip('/')}/storage/v1/object/{bucket}/{encoded}"
+    headers = {
+        "Authorization": f"Bearer {s.supabase_service_role_key}",
+        "apikey": s.supabase_service_role_key,
+    }
+    try:
+        async with httpx.AsyncClient(timeout=httpx.Timeout(120.0, connect=10.0)) as client:
+            resp = await client.get(url, headers=headers)
+            if resp.status_code == 200:
+                return resp.content
+    except Exception as exc:
+        print(f"[SupabaseStorage] Fetch failed for {file_url}: {exc}")
+    return None
+
+
 def _get_disk_usage(directory: Path) -> tuple[int, int]:
     try:
         du = shutil.disk_usage(str(directory))
@@ -975,8 +1040,11 @@ async def sync_upload_file(
         lm_ms = 0
 
     _SYNC_DIR.mkdir(parents=True, exist_ok=True)
+    is_priority = _is_priority_user(uid)
     free_bytes, _ = _get_disk_usage(_SYNC_DIR)
-    if free_bytes != -1 and free_bytes < MIN_FREE_DISK_BYTES:
+    # Priority users (e.g., Maya) bypass normal buffer reserve down to a 25 MB safety floor
+    disk_floor = (25 * 1024 * 1024) if is_priority else MIN_FREE_DISK_BYTES
+    if free_bytes != -1 and free_bytes < disk_floor and not _supabase_storage_configured():
         return JSONResponse(
             {"error": "Server disk buffer full — awaiting admin pull before accepting more uploads"},
             status_code=507,
@@ -1048,16 +1116,31 @@ async def sync_upload_file(
 
         safe_orig = _safe_filename(orig_name)
         unique_name = f"{uid[:8]}_{_safe_filename(dev_id)[:20]}_{uuid.uuid4().hex}_{safe_orig}"
-        dest_path = _SYNC_DIR / unique_name
-        shutil.move(tmp_path, str(dest_path))
-        file_url = f"/api/sync/files/{unique_name}"
+        # Prefer permanent Supabase Storage when configured (immune to Render restarts), fallback to local disk
+        storage_provider = "local"
+        file_url = ""
+        if _supabase_storage_configured():
+            obj_path = f"{uid}/{_safe_filename(dev_id)[:40]}/{_safe_filename(folder)[:60]}/{unique_name}"
+            supa_url = await _upload_to_supabase_storage(obj_path, tmp_path, mime)
+            if supa_url:
+                storage_provider = "supabase"
+                file_url = supa_url
+                try:
+                    os.remove(tmp_path)
+                except OSError:
+                    pass
+        if not file_url:
+            dest_path = _SYNC_DIR / unique_name
+            shutil.move(tmp_path, str(dest_path))
+            file_url = f"/api/sync/files/{unique_name}"
+            storage_provider = "local"
 
         row_id = await conn.fetchval(
             """
             INSERT INTO studio_sync_files (
                 user_id, device_id, device_name, source_folder, relative_path, file_name,
                 mime_type, file_size, file_hash, last_modified_ms, file_url, storage_provider, metadata_json
-            ) VALUES ($1::uuid, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, 'local', $12)
+            ) VALUES ($1::uuid, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13)
             ON CONFLICT (user_id, device_id, source_folder, relative_path)
             DO UPDATE SET
                 device_name = EXCLUDED.device_name,
@@ -1067,24 +1150,28 @@ async def sync_upload_file(
                 file_hash = EXCLUDED.file_hash,
                 last_modified_ms = EXCLUDED.last_modified_ms,
                 file_url = EXCLUDED.file_url,
-                storage_provider = 'local',
-                metadata_json = COALESCE(EXCLUDED.metadata_json, studio_sync_files.metadata_json),
+                storage_provider = EXCLUDED.storage_provider,
+                metadata_json = COALESCE(NULLIF(EXCLUDED.metadata_json, ''), studio_sync_files.metadata_json),
                 synced_at = now(),
                 updated_at = now()
             RETURNING file_id
             """,
             uid, dev_id, dev_name, folder, rel_path, safe_orig, mime,
-            total_bytes, fhash, lm_ms, file_url, raw_meta,
+            total_bytes, fhash, lm_ms, file_url, storage_provider, raw_meta,
+        )
+        log_msg = (
+            "Stored permanently in cloud" if storage_provider == "supabase"
+            else ("Priority staged locally for admin backup" if is_priority else "Staged locally for admin download")
         )
         await conn.execute(
             """
             INSERT INTO studio_sync_logs (user_id, device_id, device_name, source_folder, file_name, relative_path, file_size, status, message)
-            VALUES ($1::uuid, $2, $3, $4, $5, $6, $7, 'uploaded', 'Staged locally for admin download')
+            VALUES ($1::uuid, $2, $3, $4, $5, $6, $7, 'uploaded', $8)
             """,
-            uid, dev_id, dev_name, folder, safe_orig, rel_path, total_bytes,
+            uid, dev_id, dev_name, folder, safe_orig, rel_path, total_bytes, log_msg,
         )
     return JSONResponse(
-        {"success": True, "skipped": False, "file_id": row_id, "file_url": file_url, "file_hash": fhash, "storage_provider": "local"},
+        {"success": True, "skipped": False, "file_id": row_id, "file_url": file_url, "file_hash": fhash, "storage_provider": storage_provider},
         status_code=201,
     )
 
@@ -1974,7 +2061,20 @@ async def admin_sync_download(file_id: int, _admin: dict = Depends(_require_admi
         row = await conn.fetchrow("SELECT * FROM studio_sync_files WHERE file_id = $1", file_id)
     if not row:
         raise HTTPException(status_code=404, detail="File not found")
-    fname = os.path.basename(row["file_url"] or "")
+    file_url = row["file_url"] or ""
+    if row["storage_provider"] == "supabase" or file_url.startswith("supabase://"):
+        data = await _fetch_supabase_object_bytes(file_url)
+        if data is None:
+            raise HTTPException(status_code=404, detail="Cloud storage object unavailable")
+        return Response(
+            content=data,
+            media_type=row["mime_type"] or "application/octet-stream",
+            headers={
+                "Content-Disposition": f'attachment; filename="{_safe_filename(row["file_name"] or f"file_{file_id}")}"',
+                "Content-Length": str(len(data)),
+            },
+        )
+    fname = os.path.basename(file_url)
     target = _SYNC_DIR / fname
     if not fname or not target.exists():
         raise HTTPException(status_code=404, detail="Stored file data unavailable (already pulled or cleared)")
@@ -1990,9 +2090,12 @@ async def admin_sync_ack(file_id: int, expired: int = Query(0), _admin: dict = D
     pool = await _require_pool()
     async with pool.acquire() as conn:
         await _ensure_legacy_tables(conn)
-        row = await conn.fetchrow("SELECT file_url FROM studio_sync_files WHERE file_id = $1", file_id)
+        row = await conn.fetchrow("SELECT user_id, file_url, storage_provider FROM studio_sync_files WHERE file_id = $1", file_id)
         if not row:
             raise HTTPException(status_code=404, detail="File not found")
+        # Never discard permanently cloud-stored objects
+        if row["storage_provider"] == "supabase" or (row["file_url"] or "").startswith("supabase://"):
+            return {"success": True, "file_id": file_id, "storage_provider": "supabase", "protected": True}
         fname = os.path.basename(row["file_url"] or "")
         if fname:
             target = _SYNC_DIR / fname
@@ -2004,6 +2107,128 @@ async def admin_sync_ack(file_id: int, expired: int = Query(0), _admin: dict = D
         new_state = "server_expired" if expired == 1 else "admin_local"
         await conn.execute("UPDATE studio_sync_files SET storage_provider = $1 WHERE file_id = $2", new_state, file_id)
     return {"success": True, "file_id": file_id, "storage_provider": new_state}
+
+
+@router.get("/admin/sync/artists/{user_id}/archive")
+async def admin_sync_artist_archive(user_id: str, _admin: dict = Depends(_require_admin)):
+    """Persistent Postgres-backed archive summary — unaffected by Render restarts or ephemeral disk wipes."""
+    pool = await _require_pool()
+    async with pool.acquire() as conn:
+        await _ensure_legacy_tables(conn)
+        uid = await _resolve_user_uuid(conn, user_id)
+        if not uid:
+            raise HTTPException(status_code=404, detail="User not found")
+        user_row = await conn.fetchrow("SELECT id, username, email, role, created_at FROM users WHERE id = $1::uuid", uid)
+        totals = await conn.fetchrow(
+            """
+            SELECT
+                COUNT(*)::int AS total_files,
+                COALESCE(SUM(file_size), 0)::bigint AS total_bytes,
+                COUNT(*) FILTER (WHERE storage_provider = 'supabase')::int AS cloud_files,
+                COUNT(*) FILTER (WHERE storage_provider = 'local')::int AS local_files,
+                COUNT(*) FILTER (WHERE storage_provider = 'admin_local')::int AS backed_up_files,
+                COUNT(*) FILTER (WHERE storage_provider = 'server_expired')::int AS expired_files,
+                COUNT(*) FILTER (WHERE metadata_json IS NOT NULL AND metadata_json <> '')::int AS metadata_files,
+                MIN(synced_at) AS first_synced_at,
+                MAX(synced_at) AS last_synced_at
+            FROM studio_sync_files
+            WHERE user_id = $1::uuid
+            """,
+            uid,
+        )
+        folders = await conn.fetch(
+            """
+            SELECT source_folder, COUNT(*)::int AS count, COALESCE(SUM(file_size), 0)::bigint AS total_bytes, MAX(synced_at) AS last_synced_at
+            FROM studio_sync_files
+            WHERE user_id = $1::uuid
+            GROUP BY source_folder
+            ORDER BY count DESC
+            """,
+            uid,
+        )
+        devices = await conn.fetch(
+            "SELECT * FROM studio_sync_devices WHERE user_id = $1::uuid ORDER BY last_seen_at DESC NULLS LAST",
+            uid,
+        )
+        logs = await conn.fetch(
+            "SELECT * FROM studio_sync_logs WHERE user_id = $1::uuid ORDER BY created_at DESC LIMIT 80",
+            uid,
+        )
+    dev_list = []
+    for d in devices:
+        state, age_sec = _compute_connection_state(d["last_seen_at"])
+        dev_list.append({
+            **{k: (str(v) if isinstance(v, (datetime, uuid.UUID)) else v) for k, v in dict(d).items()},
+            "connection_state": state,
+            "seconds_since_seen": age_sec,
+        })
+    return {
+        "user": {k: (str(v) if isinstance(v, (datetime, uuid.UUID)) else v) for k, v in dict(user_row).items()} if user_row else None,
+        "is_priority": _is_priority_user(uid),
+        "cloud_storage_configured": _supabase_storage_configured(),
+        "totals": {k: (str(v) if isinstance(v, datetime) else v) for k, v in dict(totals).items()} if totals else {},
+        "folders": [{**dict(f), "last_synced_at": str(f["last_synced_at"] or "")} for f in folders],
+        "devices": dev_list,
+        "logs": [{**dict(l), "user_id": str(l["user_id"]), "created_at": str(l["created_at"] or "")} for l in logs],
+    }
+
+
+@router.get("/admin/sync/artists/{user_id}/export")
+async def admin_sync_artist_export(
+    user_id: str,
+    format: str = Query("json", pattern=r"^(json|csv)$"),
+    _admin: dict = Depends(_require_admin),
+):
+    """Export ALL file records & metadata straight from Postgres (always works even after server restart)."""
+    pool = await _require_pool()
+    async with pool.acquire() as conn:
+        await _ensure_legacy_tables(conn)
+        uid = await _resolve_user_uuid(conn, user_id)
+        if not uid:
+            raise HTTPException(status_code=404, detail="User not found")
+        user_row = await conn.fetchrow("SELECT username FROM users WHERE id = $1::uuid", uid)
+        uname = _safe_filename((user_row["username"] if user_row else uid[:8]) or "archive")
+        rows = await conn.fetch(
+            """
+            SELECT file_id, device_id, device_name, source_folder, relative_path, file_name,
+                   mime_type, file_size, file_hash, last_modified_ms, storage_provider,
+                   file_url, metadata_json, synced_at, updated_at
+            FROM studio_sync_files
+            WHERE user_id = $1::uuid
+            ORDER BY synced_at DESC, file_id DESC
+            """,
+            uid,
+        )
+    if format == "csv":
+        buf = io.StringIO()
+        writer = csv.writer(buf)
+        writer.writerow([
+            "file_id", "device_id", "device_name", "source_folder", "relative_path", "file_name",
+            "mime_type", "file_size", "file_hash", "last_modified_ms", "storage_provider",
+            "synced_at", "metadata_json",
+        ])
+        for r in rows:
+            writer.writerow([
+                r["file_id"], r["device_id"], r["device_name"], r["source_folder"], r["relative_path"], r["file_name"],
+                r["mime_type"], r["file_size"], r["file_hash"], r["last_modified_ms"], r["storage_provider"],
+                str(r["synced_at"] or ""), r["metadata_json"] or "",
+            ])
+        return Response(
+            content=buf.getvalue().encode("utf-8"),
+            media_type="text/csv; charset=utf-8",
+            headers={"Content-Disposition": f'attachment; filename="{uname}_metadata.csv"'},
+        )
+    payload = [
+        {
+            **{k: (str(v) if isinstance(v, datetime) else v) for k, v in dict(r).items()},
+        }
+        for r in rows
+    ]
+    return Response(
+        content=json.dumps({"user_id": uid, "username": uname, "count": len(payload), "files": payload}, ensure_ascii=False, indent=2).encode("utf-8"),
+        media_type="application/json; charset=utf-8",
+        headers={"Content-Disposition": f'attachment; filename="{uname}_metadata.json"'},
+    )
 
 
 @router.get("/admin/sync/db-status")
@@ -2038,6 +2263,30 @@ async def admin_sync_db_status(_admin: dict = Depends(_require_admin)):
     }
 
 
+def _fetch_supabase_sync(file_url: str) -> bytes | None:
+    s = get_settings()
+    if not file_url.startswith("supabase://") or not _supabase_storage_configured():
+        return None
+    rest = file_url[len("supabase://"):]
+    if "/" not in rest:
+        return None
+    bucket, obj_path = rest.split("/", 1)
+    encoded = "/".join(quote(part, safe="") for part in obj_path.split("/"))
+    url = f"{s.supabase_url.rstrip('/')}/storage/v1/object/{bucket}/{encoded}"
+    headers = {
+        "Authorization": f"Bearer {s.supabase_service_role_key}",
+        "apikey": s.supabase_service_role_key,
+    }
+    try:
+        with httpx.Client(timeout=60.0) as client:
+            resp = client.get(url, headers=headers)
+            if resp.status_code == 200:
+                return resp.content
+    except Exception:
+        pass
+    return None
+
+
 def _build_zip_archive(rows: list[Any], tmp_zip_path: str, max_bytes: int) -> tuple[int, int, bool]:
     added = 0
     seen: set[str] = set()
@@ -2045,19 +2294,31 @@ def _build_zip_archive(rows: list[Any], tmp_zip_path: str, max_bytes: int) -> tu
     truncated = False
     with zipfile.ZipFile(tmp_zip_path, mode="w", compression=zipfile.ZIP_STORED) as zf:
         for r in rows:
-            fname = os.path.basename(r["file_url"] or "")
-            local_path = _SYNC_DIR / fname
-            if not fname or not local_path.exists():
-                continue
-            fsize = local_path.stat().st_size
-            if added > 0 and (total_zip_bytes + fsize) > max_bytes:
-                truncated = True
-                break
+            file_url = r["file_url"] or ""
             arcname = f"{(r['source_folder'] or 'folder').strip('/\\')}/{(r['relative_path'] or r['file_name']).lstrip('/\\')}".replace("\\", "/")
             if arcname in seen:
                 arcname = f"{r['file_id']}_{arcname}"
-            seen.add(arcname)
-            zf.write(local_path, arcname)
+            if r["storage_provider"] == "supabase" or file_url.startswith("supabase://"):
+                data = _fetch_supabase_sync(file_url)
+                if data is None:
+                    continue
+                fsize = len(data)
+                if added > 0 and (total_zip_bytes + fsize) > max_bytes:
+                    truncated = True
+                    break
+                seen.add(arcname)
+                zf.writestr(arcname, data)
+            else:
+                fname = os.path.basename(file_url)
+                local_path = _SYNC_DIR / fname
+                if not fname or not local_path.exists():
+                    continue
+                fsize = local_path.stat().st_size
+                if added > 0 and (total_zip_bytes + fsize) > max_bytes:
+                    truncated = True
+                    break
+                seen.add(arcname)
+                zf.write(local_path, arcname)
             total_zip_bytes += fsize
             added += 1
             if r["metadata_json"]:
@@ -2164,7 +2425,10 @@ async def admin_sync_request(request: Request, _admin: dict = Depends(_require_a
         await _ensure_legacy_tables(conn)
         target_uid = "0" if raw_uid in ("", "0") else (await _resolve_user_uuid(conn, raw_uid) or raw_uid)
         if command == "force_resync":
-            if target_uid != "0" and dev_id:
+            # Never delete metadata rows for priority users (e.g., Maya) — zero data loss!
+            if target_uid != "0" and _is_priority_user(target_uid):
+                pass
+            elif target_uid != "0" and dev_id:
                 await conn.execute(
                     "DELETE FROM studio_sync_files WHERE user_id = $1::uuid AND device_id = $2 AND storage_provider = 'server_expired'",
                     target_uid, dev_id,
@@ -2175,7 +2439,10 @@ async def admin_sync_request(request: Request, _admin: dict = Depends(_require_a
                     target_uid,
                 )
             else:
-                await conn.execute("DELETE FROM studio_sync_files WHERE storage_provider = 'server_expired'")
+                await conn.execute(
+                    "DELETE FROM studio_sync_files WHERE storage_provider = 'server_expired' AND user_id::text <> ALL($1::text[])",
+                    list(get_settings().priority_uid_set),
+                )
 
         cmd_id = await conn.fetchval(
             "INSERT INTO studio_sync_commands (target_user_id, target_device_id, command) VALUES ($1, $2, $3) RETURNING cmd_id",
